@@ -1,0 +1,6 @@
+{
+  "name": "school-app",
+  "private": true,
+  "description": "نظام إدارة المدرسة - موقع ثابت (React + Supabase) بلا خطوة بناء",
+  "scripts": { "test": "node tests/run-all.js" }
+}
