@@ -6,7 +6,18 @@
   const D = window.SchoolDomain;
   const API = window.SchoolAPI;
 
-  const schoolName = () => (API.config && API.config.SCHOOL_NAME) || "مدرستي";
+  const schoolName = () => API.school.current.name || "مدرستي";
+  /** مواعيد الحصص من إعدادات المدرسة: [[بداية، نهاية], ...]، وعددها هو عدد حصص اليوم. */
+  const periodTimes = () => (API.school.current.periods || []).slice(0, D.constants.PERIODS.length);
+  const periodList = () => D.constants.PERIODS.slice(0, periodTimes().length || 7);
+  /** شعار المدرسة إن وُضع، وإلا رمز بسيط. */
+  const BrandMark = ({ big }) => {
+    const logo = API.school.current.logo;
+    return E.div({ className: "brand-mark" + (big ? " big" : "") + (logo ? " has-logo" : "") }, logo ? E.img({ src: logo, alt: "" }) : h(Icon, { name: "school", size: big ? 30 : 22 }));
+  };
+  /** السنة الحالية وفصولها وعناصر التقييم. */
+  const useCtx = () => useAsync(() => API.year.context(), [], "year_context");
+  const printDoc = (html) => { if (!window.SchoolReports.open(html)) toast.error("منع المتصفح نافذة الطباعة. اسمح بالنوافذ المنبثقة لهذا الموقع ثم أعد المحاولة."); };
 
   /** شعار المدرسة (رمز بسيط). */
   const Logo = ({ size }) => E.div({ className: "auth-logo", style: size ? { width: size, height: size } : null }, h(Icon, { name: "school", size: 28 }));
@@ -55,7 +66,7 @@
     return E.div({ className: "login-shell", dir: "rtl" },
       E.aside({ className: "login-art" },
         E.div({ className: "login-art-inner" },
-          E.div({ className: "brand-mark big" }, h(Icon, { name: "school", size: 30 })),
+          h(BrandMark, { big: true }),
           E.h1({ className: "display" }, schoolName()),
           E.p({ className: "login-lead" }, "منصة متكاملة تربط الإدارة والمعلمين والطلاب."),
           E.ul({ className: "login-features" }, ...features.map(([ic, t], i) => E.li({ key: i, style: { animationDelay: 120 + i * 90 + "ms" } }, E.span({ className: "lf-ic" }, h(Icon, { name: ic, size: 18 })), t)))),
@@ -122,11 +133,38 @@
           E.button({ type: "submit", className: "btn btn-primary", disabled: busy || !oldPw || !p1 || !p2 }, busy ? "جارٍ الحفظ..." : "حفظ كلمة المرور"))));
   }
 
+  /** أول دخول أو بعد إعادة التعيين: لا يدخل المستخدم قبل اختيار كلمة مرور جديدة. */
+  function ForcePasswordScreen({ profile, onDone, onSignOut }) {
+    const [p1, setP1] = useState("");
+    const [p2, setP2] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    const submit = async (e) => {
+      e.preventDefault();
+      const v = D.auth.validatePassword(p1) || (p1 !== p2 ? "كلمتا المرور غير متطابقتين." : "");
+      if (v) return setError(v);
+      setBusy(true); setError("");
+      try { await API.auth.setPassword(p1); toast.success("تم حفظ كلمة المرور الجديدة."); onDone(); }
+      catch (err) { setError(D.auth.friendlyError(err)); setBusy(false); }
+    };
+    return E.div({ className: "auth-screen", dir: "rtl" }, E.div({ className: "card auth-card" },
+      h(BrandMark, { big: true }),
+      E.h1({ className: "display", style: { fontSize: 20, fontWeight: 700, marginTop: 10 } }, `مرحبًا ${profile.first_name}`),
+      E.p({ className: "muted", style: { margin: "4px 0 16px" } }, "اختر كلمة مرور جديدة خاصة بك لتكمل الدخول."),
+      E.form({ onSubmit: submit },
+        E.input({ type: "text", name: "username", autoComplete: "username", value: profile.username, readOnly: true, hidden: true }),
+        h(Field, { label: "كلمة المرور الجديدة", hint: `${D.auth.MIN_PASSWORD} أحرف على الأقل.` }, E.input({ className: "input", type: "password", autoFocus: true, autoComplete: "new-password", value: p1, onChange: (e) => setP1(e.target.value) })),
+        h(Field, { label: "تأكيد كلمة المرور" }, E.input({ className: "input", type: "password", autoComplete: "new-password", value: p2, onChange: (e) => setP2(e.target.value) })),
+        error && E.div({ className: "alert alert-error", role: "alert", style: { marginBottom: 12 } }, error),
+        E.div({ className: "form-actions" }, E.button({ type: "submit", className: "btn btn-primary", disabled: busy || !p1 || !p2 }, busy ? "جارٍ الحفظ..." : "حفظ والدخول"), E.button({ type: "button", className: "btn", onClick: onSignOut }, "خروج")))));
+  }
+
   /** قائمة اختيار شعبة. */
   const SectionSelect = ({ sections, value, onChange, placeholder, allowAll, id }) =>
     E.select({ id, className: "input", value: value === null || value === undefined ? "" : String(value), onChange: (e) => onChange(e.target.value ? Number(e.target.value) : null) },
       E.option({ value: "" }, placeholder || (allowAll ? "كل الشعب" : "-- اختر الشعبة --")),
       ...(sections || []).map((s) => E.option({ key: s.id, value: String(s.id) }, D.schedule.sectionLabel(s))));
+  const byId = (rows) => Object.fromEntries((rows || []).map((r) => [r.id, r]));
 
   const SearchBox = ({ value, onChange, placeholder }) =>
     E.div({ className: "search" }, h(Icon, { name: "search", size: 16 }),
@@ -138,10 +176,10 @@
     return E.div({ className: "card card-flush" },
       E.div({ className: "table-wrap" },
         E.table({ className: "sched" },
-          E.thead(E.tr(E.th("اليوم / الحصة"), ...C.PERIODS.map((p) => E.th({ key: p }, "الحصة " + p)))),
+          E.thead(E.tr(E.th("اليوم / الحصة"), ...periodList().map((p) => E.th({ key: p }, "الحصة " + p)))),
           E.tbody(...C.SCHOOL_DAYS.map((d) =>
             E.tr({ key: d.key }, E.th({ scope: "row" }, d.label),
-              ...C.PERIODS.map((p) => {
+              ...periodList().map((p) => {
                 const items = matrix[d.key][p];
                 return E.td({ key: p }, items.length ? items.map((it) => renderSlot(it)) : (renderEmpty ? renderEmpty(d.key, p) : E.span({ className: "slot-empty" }, "•")));
               })))))));
@@ -213,7 +251,7 @@
   /** بطاقة «الحصة الحالية» الحيّة. rows = حصص المستخدم (معلم أو شعبة الطالب). */
   function CurrentPeriodCard({ rows, loading, describe, onOpen }) {
     const now = useNow(15000);
-    const times = (API.config && API.config.PERIOD_TIMES) || [];
+    const times = periodTimes();
     const dayKey = D.dates.dayKeyOf(now);
     const today = D.schedule.forDay(rows, dayKey);
     const st = D.schedule.currentPeriod(now, times);
@@ -249,14 +287,14 @@
   function CommandPalette({ items, isAdmin, go, onClose }) {
     const [q, setQ] = useState("");
     const [active, setActive] = useState(0);
-    const students = useAsync(() => (isAdmin ? API.people.listStudents() : Promise.resolve([])), [isAdmin], "students");
-    const teachers = useAsync(() => (isAdmin ? API.people.listTeachers() : Promise.resolve([])), [isAdmin], "teachers");
+    const students = useAsync(() => (isAdmin ? API.people.list("Student") : Promise.resolve([])), [isAdmin], "palette_students");
+    const teachers = useAsync(() => (isAdmin ? API.people.list("Teacher") : Promise.resolve([])), [isAdmin], "palette_teachers");
     const results = useMemo(() => {
       const query = q.trim();
       const pages = items.filter((i) => !query || i.label.includes(query)).map((i) => ({ type: "page", key: "p" + i.key, icon: i.icon, label: i.label, hint: "صفحة", run: () => go(i.key) }));
       let people = [];
       if (isAdmin && query.length >= 2) {
-        const mk = (list, role, view) => (list || []).filter((p) => D.stats.matchesQuery(p, query)).slice(0, 5).map((p) => ({ type: "person", key: role + p.id, icon: role === "s" ? "user" : "users", label: D.stats.fullName(p), hint: (role === "s" ? "طالب · " : "معلم · ") + p.username, run: () => go(view, { q: query }) }));
+        const mk = (list, role, view) => (list || []).filter((p) => D.stats.matchesQuery(p, query)).slice(0, 5).map((p) => ({ type: "person", key: role + p.id, icon: role === "s" ? "user" : "users", label: D.stats.fullName(p), hint: (role === "s" ? "طالب · " : "معلم · ") + p.username, run: () => (role === "s" ? go("student", { id: p.id }) : go(view, { q: query })) }));
         people = [...mk(students.data, "s", "students"), ...mk(teachers.data, "t", "teachers")];
       }
       return [...people, ...pages].slice(0, 12);
@@ -281,10 +319,6 @@
   const ExportButton = ({ filename, getRows, label }) =>
     E.button({ className: "btn btn-sm", onClick: () => { window.SchoolUI.downloadText(filename, D.stats.toCSV(getRows())); toast.success("تم تصدير الملف (يفتح في Excel)."); } }, h(Icon, { name: "download", size: 15 }), label || "تصدير Excel");
 
-  /** ترويسة تظهر عند الطباعة فقط. */
-  const PrintHeader = ({ title, lines }) =>
-    E.div({ className: "print-only print-header" }, E.h1(schoolName()), E.h2(title), ...(lines || []).map((l, i) => E.p({ key: i }, l)));
-
   /** تنزيل مصدر تعليمي عبر رابط موقّت. */
   const downloadFile = async (res) => {
     try {
@@ -295,5 +329,5 @@
     } catch (e) { toast.error(D.auth.friendlyError(e)); }
   };
 
-  window.SchoolCommon = { downloadFile, Hero, NewsBanner, CurrentPeriodCard, Topbar, CommandPalette, ExportButton, PrintHeader, Logo, SetupScreen, LoginScreen, BlockedScreen, ChangePasswordPage, SectionSelect, SearchBox, ScheduleGrid, shortTeacher, schoolName };
+  window.SchoolCommon = { downloadFile, Hero, NewsBanner, CurrentPeriodCard, Topbar, CommandPalette, ExportButton, Logo, BrandMark, ForcePasswordScreen, periodTimes, periodList, useCtx, printDoc, byId, SetupScreen, LoginScreen, BlockedScreen, ChangePasswordPage, SectionSelect, SearchBox, ScheduleGrid, shortTeacher, schoolName };
 })();

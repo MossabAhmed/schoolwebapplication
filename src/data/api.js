@@ -10,275 +10,286 @@
   const libLoaded = !!(lib && lib.createClient);
   const client = hasConfig && libLoaded ? lib.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY) : null;
   const BUCKET = cfg.STORAGE_BUCKET || "resources";
+  const PAGE = 500;
 
+  const need = () => {
+    if (!client) throw new Error("لم يتم ضبط الاتصال بـ Supabase.");
+    return client;
+  };
+  const from = (t) => need().from(t);
   /** ينتظر الاستعلام ويرمي الخطأ إن وُجد. */
   const run = async (query) => {
     const { data, error, count } = await query;
     if (error) throw error;
     return count !== null && count !== undefined ? { data, count } : data;
   };
-  const need = () => {
-    if (!client) throw new Error("لم يتم ضبط الاتصال بـ Supabase.");
-    return client;
+  /** يجلب كل السجلات صفحةً صفحة (Supabase يقطع النتيجة عند 1000). build ترجع استعلامًا مرتبًا بمفتاح ثابت. */
+  const all = async (build) => {
+    const out = [];
+    for (let i = 0; ; i += PAGE) {
+      const rows = await run(build().range(i, i + PAGE - 1));
+      out.push(...rows);
+      if (rows.length < PAGE) return out;
+    }
   };
-  const from = (t) => need().from(t);
-
-  const SECTION_SELECT = "id, name, grade_id, grade:grades(id, name, level)";
+  const rpc = (name, args) => run(need().rpc(name, args));
+  const byId = (rows) => Object.fromEntries((rows || []).map((r) => [r.id, r]));
+  /** تعديل أو حذف لم يطابق أي سجل يعني أن الصلاحية منعته أو أن السجل حُذف. */
+  const must = async (query) => {
+    const rows = await run(query.select());
+    if (!rows || !rows.length) throw new Error("لم يتم الحفظ. قد يكون السجل محذوفًا أو ليست لديك صلاحية.");
+    return rows;
+  };
 
   /* ---------- الدخول ---------- */
   const auth = {
     getSession: async () => (await need().auth.getSession()).data.session,
     onChange: (cb) => need().auth.onAuthStateChange((_event, session) => cb(session)).data.subscription,
     signIn: async (login, password) => {
-      const email = D.auth.toEmail(login, cfg.EMAIL_DOMAIN);
-      const { data, error } = await need().auth.signInWithPassword({ email, password });
+      const { data, error } = await need().auth.signInWithPassword({ email: D.auth.toEmail(login, cfg.EMAIL_DOMAIN), password });
       if (error) throw error;
       return data;
     },
     signOut: () => need().auth.signOut(),
-    /** يتحقق من كلمة المرور الحالية ثم يغيّرها (مثل نموذج Django الأصلي). */
+    /** يتحقق من كلمة المرور الحالية ثم يغيّرها. */
     changePassword: async (email, oldPassword, newPassword) => {
-      const c = need();
-      const { error: e1 } = await c.auth.signInWithPassword({ email, password: oldPassword });
-      if (e1) throw new Error("كلمة المرور الحالية غير صحيحة.");
-      const { error: e2 } = await c.auth.updateUser({ password: newPassword });
-      if (e2) throw e2;
+      const { error } = await need().auth.signInWithPassword({ email, password: oldPassword });
+      if (error) throw /Invalid login/i.test(error.message) ? new Error("كلمة المرور الحالية غير صحيحة.") : error;
+      await auth.setPassword(newPassword);
     },
-    loadProfile: async (uid) => run(from("profiles").select("*").eq("id", uid).maybeSingle()),
+    setPassword: async (password) => {
+      const { error } = await need().auth.updateUser({ password });
+      if (error) throw error;
+      await rpc("password_changed");
+    },
+    loadProfile: (uid) => run(from("profiles").select("*").eq("id", uid).maybeSingle()),
   };
 
-  /* ---------- الصفوف والشعب والمواد ---------- */
+  /* ---------- الإعدادات والسنة الدراسية ---------- */
+  const DEFAULTS = { name: cfg.SCHOOL_NAME || "مدرستي", logo: "", phone: "", address: "", principal: "", periods: [], pass_percent: 50, show_rank: true };
+  const school = {
+    current: DEFAULTS,
+    loadSettings: async () => {
+      const row = await run(from("school_settings").select("*").eq("id", 1).maybeSingle());
+      if (row) school.current = { ...DEFAULTS, ...row, pass_percent: Number(row.pass_percent) };
+      return school.current;
+    },
+    saveSettings: async (fields) => { await must(from("school_settings").update(fields).eq("id", 1)); return school.loadSettings(); },
+  };
+
+  const numAssessment = (a) => ({ ...a, max_score: Number(a.max_score) });
+  const year = {
+    /** { years, year (الحالية), terms: فصول كل السنوات ومع كل فصل عناصر تقييمه } */
+    context: async () => {
+      const [years, terms, assessments] = await Promise.all([
+        run(from("academic_years").select("*").order("start_date", { ascending: false })),
+        run(from("terms").select("*").order("year_id").order("seq")),
+        all(() => from("assessments").select("*").order("id")),
+      ]);
+      const list = assessments.map(numAssessment).sort((a, b) => a.sort - b.sort || a.id - b.id);
+      const full = terms.map((t) => ({ ...t, weight: Number(t.weight), assessments: list.filter((a) => a.term_id === t.id) }));
+      const cur = years.find((y) => y.is_current) || null;
+      return { years, year: cur, allTerms: full, terms: full.filter((t) => cur && t.year_id === cur.id) };
+    },
+    updateYear: (id, fields) => must(from("academic_years").update(fields).eq("id", id)),
+    updateTerm: (id, fields) => must(from("terms").update(fields).eq("id", id)),
+    addAssessment: (row) => run(from("assessments").insert(row)),
+    updateAssessment: (id, fields) => must(from("assessments").update(fields).eq("id", id)),
+    deleteAssessment: (id) => must(from("assessments").delete().eq("id", id)),
+    start: (name, start, end) => rpc("start_year", { p_name: name, p_start: start, p_end: end }),
+    enrollments: (yearId) => all(() => from("enrollments").select("*").eq("year_id", yearId).order("student_id")),
+    studentHistory: (studentId) => run(from("enrollments").select("*").eq("student_id", studentId).order("year_id", { ascending: false })),
+    place: (rows) => rpc("place_students", { p_rows: rows }),
+  };
+  /** عناصر تقييم فصل لمرحلة معيّنة. */
+  const stageAssessments = (term, stage) => term.assessments.filter((a) => a.stage === stage);
+
+  /* ---------- الصفوف والشعب والمواد والإسناد ---------- */
   const academic = {
     listGrades: () => run(from("grades").select("*").order("level")),
-    listSections: async () =>
-      (await run(from("sections").select(SECTION_SELECT))).sort(D.schedule.compareSections),
+    listSections: async () => {
+      const [rows, grades] = await Promise.all([all(() => from("sections").select("*").order("id")), academic.listGrades()]);
+      const g = byId(grades);
+      return rows.map((s) => ({ ...s, grade: g[s.grade_id] })).sort(D.schedule.compareSections);
+    },
     addSection: (grade_id, name) => run(from("sections").insert({ grade_id, name: name.trim() })),
-    updateSection: (id, grade_id, name) => run(from("sections").update({ grade_id, name: name.trim() }).eq("id", id)),
-    deleteSection: (id) => run(from("sections").delete().eq("id", id)),
-    listSubjects: () => run(from("subjects").select("*").order("name")),
+    updateSection: (id, grade_id, name) => must(from("sections").update({ grade_id, name: name.trim() }).eq("id", id)),
+    deleteSection: (id) => must(from("sections").delete().eq("id", id)),
+    listSubjects: () => all(() => from("subjects").select("*").order("name").order("id")),
     addSubject: (name) => run(from("subjects").insert({ name: name.trim() })),
-    updateSubject: (id, name) => run(from("subjects").update({ name: name.trim() }).eq("id", id)),
-    deleteSubject: (id) => run(from("subjects").delete().eq("id", id)),
+    updateSubject: (id, name) => must(from("subjects").update({ name: name.trim() }).eq("id", id)),
+    deleteSubject: (id) => must(from("subjects").delete().eq("id", id)),
+    /** الإسنادات الظاهرة للمستخدم (حسب دوره)، ومعها المادة والشعبة والمعلم. */
+    listAssignments: async () => {
+      const [rows, sections, subjects, teachers] = await Promise.all([
+        all(() => from("assignments").select("*").order("id")), academic.listSections(), academic.listSubjects(), directory.teachersMap()]);
+      const sec = byId(sections), sub = byId(subjects);
+      return rows.map((a) => ({ ...a, section: sec[a.section_id], subject: sub[a.subject_id], teacher: teachers[a.teacher_id] || null }))
+        .sort((a, b) => D.schedule.compareSections(a.section || {}, b.section || {}) || String(a.subject && a.subject.name).localeCompare(String(b.subject && b.subject.name), "ar"));
+    },
+    /** rows = [{section_id, subject_id, teacher_id}]: يضيف الناقص ويغيّر معلم الموجود. */
+    saveAssignments: (rows) => run(from("assignments").upsert(rows, { onConflict: "section_id,subject_id" })),
+    deleteAssignment: (id) => must(from("assignments").delete().eq("id", id)),
   };
 
-  /* ---------- المستخدمون (المسؤول) ---------- */
-  const people = {
-    counts: async () => {
-      const count = async (role) =>
-        (await run(from("profiles").select("id", { count: "exact", head: true }).eq("role", role))).count || 0;
-      const [students, teachers] = await Promise.all([count("Student"), count("Teacher")]);
-      return { students, teachers };
-    },
-    listStudents: () =>
-      run(from("profiles").select(`*, section:sections(${SECTION_SELECT})`).eq("role", "Student").order("first_name")),
-    listTeachers: async () => {
-      const rows = await run(
-        from("profiles").select("*, subjects:teacher_subjects(subject:subjects(id, name))").eq("role", "Teacher").order("first_name"),
-      );
-      return rows.map((t) => ({ ...t, subjects: (t.subjects || []).map((x) => x.subject).filter(Boolean) }));
-    },
-    usernames: async () => (await run(from("profiles").select("username"))).map((r) => r.username),
-
-    /**
-     * ينشئ حساب Supabase بعميل مؤقت (حتى لا تنتهي جلسة المسؤول) ثم يضيف الملف الشخصي.
-     * عند فشل أي خطوة يُحذف الحساب الجديد حتى لا تبقى بقايا.
-     */
-    create: async ({ role, username, first_name, last_name, password, section_id, subject_ids }) => {
-      const c = need();
-      const login = D.auth.normalizeDigits(username).trim();
-      const taken = await run(from("profiles").select("id").eq("username", login).maybeSingle());
-      if (taken) throw new Error(role === "Student" ? "رقم القيد هذا مستخدم بالفعل في النظام." : "الرقم الوظيفي هذا مستخدم بالفعل في النظام.");
-
-      const temp = lib.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, {
-        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-      });
-      const { data, error } = await temp.auth.signUp({ email: D.auth.toEmail(login, cfg.EMAIL_DOMAIN), password });
-      if (error) throw error;
-      const uid = data && data.user && data.user.id;
-      if (!uid) throw new Error("تعذّر إنشاء الحساب. تأكد من تفعيل التسجيل في Supabase (راجع README).");
-
-      try {
-        await run(
-          c.from("profiles").insert({
-            id: uid, role, username: login,
-            first_name: first_name.trim(), last_name: last_name.trim(),
-            section_id: role === "Student" ? section_id : null,
-          }),
-        );
-        if (role === "Teacher" && subject_ids && subject_ids.length) {
-          await run(c.from("teacher_subjects").insert(subject_ids.map((subject_id) => ({ teacher_id: uid, subject_id }))));
-        }
-      } catch (e) {
-        try { await c.rpc("admin_delete_user", { p_user: uid }); } catch (_) { /* تنظيف قدر الإمكان */ }
-        throw e;
-      }
-      return { id: uid };
-    },
-    update: (id, fields) => run(from("profiles").update(fields).eq("id", id)),
-    setTeacherSubjects: async (teacherId, subjectIds) => {
-      await run(from("teacher_subjects").delete().eq("teacher_id", teacherId));
-      if (subjectIds.length) {
-        await run(from("teacher_subjects").insert(subjectIds.map((subject_id) => ({ teacher_id: teacherId, subject_id }))));
-      }
-    },
-    setActive: (id, is_active) => run(from("profiles").update({ is_active }).eq("id", id)),
-    remove: async (id) => {
-      const { error } = await need().rpc("admin_delete_user", { p_user: id });
-      if (error) throw error;
-    },
-  };
-
-  /* ---------- الجداول الدراسية ---------- */
-  const SCHEDULE_SELECT =
-    "*, subject:subjects(id, name), section:sections(" + SECTION_SELECT + ")";
+  /* ---------- جداول الحصص ---------- */
   const schedules = {
-    /** جدول شعبة (المسؤول/الطالب). يضم بيانات المعلم عبر الدليل. */
-    forSection: async (sectionId) => {
-      const rows = await run(from("schedules").select(SCHEDULE_SELECT).eq("section_id", sectionId));
-      return withTeachers(rows);
+    /** كل الحصص الظاهرة للمستخدم، مع المادة والشعبة والمعلم من الإسناد. */
+    list: async () => {
+      const [rows, assignments] = await Promise.all([all(() => from("schedules").select("*").order("id")), academic.listAssignments()]);
+      const a = byId(assignments);
+      return rows.filter((r) => a[r.assignment_id]).map((r) => {
+        const x = a[r.assignment_id];
+        return { ...r, subject_id: x.subject_id, teacher_id: x.teacher_id, subject: x.subject, section: x.section, teacher: x.teacher };
+      });
     },
-    /** كل حصص المعلم. */
-    forTeacher: (teacherId) => run(from("schedules").select(SCHEDULE_SELECT).eq("teacher_id", teacherId)),
-    /** الحصص كاملة بدون ربط (للتحقق من تعارض المعلم). */
-    allLite: () => run(from("schedules").select("id, teacher_id, section_id, day_of_week, period")),
     add: (row) => run(from("schedules").insert(row)),
-    remove: (id) => run(from("schedules").delete().eq("id", id)),
+    remove: (id) => must(from("schedules").delete().eq("id", id)),
   };
-
-  /** يضيف حقل teacher (الاسم) لكل حصة من دليل الأسماء. */
-  async function withTeachers(rows) {
-    const map = await directory.teachersMap();
-    return rows.map((r) => ({ ...r, teacher: map[r.teacher_id] || null }));
-  }
 
   /* ---------- الدليل (أسماء بلا أرقام دخول) ---------- */
-  let teacherCache = null;
   const directory = {
-    teachersMap: async (force) => {
-      if (teacherCache && !force) return teacherCache;
-      const rows = await run(from("directory").select("*").eq("role", "Teacher"));
-      teacherCache = Object.fromEntries(rows.map((r) => [r.id, r]));
-      return teacherCache;
-    },
-    byIds: async (ids) => {
-      const uniq = [...new Set(ids)].filter(Boolean);
-      if (!uniq.length) return {};
-      const rows = await run(from("directory").select("*").in("id", uniq));
-      return Object.fromEntries(rows.map((r) => [r.id, r]));
-    },
-    /** المواد التي يدرّسها كل معلم: { teacherId: [اسم, ...] } */
-    teacherSubjects: async () => {
-      const rows = await run(from("teacher_subjects").select("teacher_id, subject:subjects(name)"));
-      const out = {};
-      rows.forEach((r) => {
-        if (r.subject) (out[r.teacher_id] = out[r.teacher_id] || []).push(r.subject.name);
-      });
-      return out;
-    },
-    clear: () => { teacherCache = null; },
+    teachersMap: async () => byId(await all(() => from("directory").select("*").eq("role", "Teacher").order("id"))),
   };
 
-  /* ---------- المعلم ---------- */
-  const teacher = {
-    studentsOfSections: (sectionIds) =>
-      sectionIds.length
-        ? run(from("profiles").select("*").eq("role", "Student").in("section_id", sectionIds).order("first_name"))
-        : Promise.resolve([]),
-    attendanceFor: (scheduleId, date) =>
-      run(from("attendance").select("*").eq("schedule_id", scheduleId).eq("date", date)),
-    saveAttendance: (scheduleId, date, rows) =>
-      run(
-        from("attendance").upsert(
-          rows.map((r) => ({ student_id: r.student_id, schedule_id: scheduleId, date, status: r.status, notes: r.notes || null })),
-          { onConflict: "student_id,schedule_id,date" },
-        ),
-      ),
-    gradesOf: (studentIds) =>
-      studentIds.length ? run(from("grade_records").select("*").in("student_id", studentIds).order("recorded_at", { ascending: false })) : Promise.resolve([]),
-    saveGrades: (examTitle, rows) =>
-      run(
-        from("grade_records").upsert(
-          rows.map((r) => ({ student_id: r.student_id, exam_title: examTitle, score: r.score, notes: r.notes || null })),
-          { onConflict: "student_id,exam_title" },
-        ),
-      ),
-    myResources: (teacherId) =>
-      run(
-        from("resources")
-          .select(`*, subject:subjects(id, name), section:sections(${SECTION_SELECT})`)
-          .eq("teacher_id", teacherId)
-          .order("uploaded_at", { ascending: false }),
-      ),
+  /* ---------- المستخدمون ---------- */
+  const SECTION_OF = async (rows) => { const s = byId(await academic.listSections()); return rows.map((r) => ({ ...r, section: s[r.section_id] || null })); };
+  const nameOrder = (rows) => rows.sort((a, b) => D.stats.fullName(a).localeCompare(D.stats.fullName(b), "ar"));
+  /** يستدعي دالة الخادم accounts ويحوّل أخطاءها إلى رسائل مفهومة. */
+  const accounts = async (body) => {
+    const { data, error } = await need().functions.invoke("accounts", { body: { domain: cfg.EMAIL_DOMAIN, ...body } });
+    if (!error) return data;
+    const res = error.context;
+    let msg = "";
+    try { msg = (await res.clone().json()).error; } catch (e) { /* ليست JSON */ }
+    if (res && res.status === 404) throw new Error("دالة الحسابات accounts غير منشورة في Supabase. راجع خطوات التشغيل في README.");
+    throw new Error(msg || "تعذّر الوصول إلى دالة الحسابات accounts. تأكد من نشرها في Supabase ومن الاتصال.");
+  };
+  const inBatches = async (action, users, onProgress) => {
+    const results = [];
+    for (let i = 0; i < users.length; i += 10) {
+      try { results.push(...(await accounts({ action, users: users.slice(i, i + 10) })).results); }
+      catch (e) {
+        // ما أُنشئ قبل الخطأ يجب أن يصل للمسؤول حتى لا تضيع كلمات مروره
+        if (!results.length) throw e;
+        users.slice(i).forEach((u) => results.push({ username: u.username, id: u.id, error: e.message }));
+        break;
+      }
+      if (onProgress) onProgress(Math.min(i + 10, users.length), users.length);
+    }
+    return results;
+  };
+  const people = {
+    list: async (role, archived) => {
+      const rows = await all(() => { const q = from("profiles").select("*").eq("role", role); return (archived ? q.not("archived_at", "is", null) : q.is("archived_at", null)).order("id"); });
+      return nameOrder(role === "Student" ? await SECTION_OF(rows) : rows);
+    },
+    /** طلاب شعبة النشطون (للمعلم والمسؤول). */
+    ofSections: async (ids) => (ids.length ? nameOrder(await all(() => from("profiles").select("*").eq("role", "Student").is("archived_at", null).in("section_id", ids).order("id"))) : []),
+    get: async (id) => { const r = await run(from("profiles").select("*").eq("id", id).maybeSingle()); return r ? (await SECTION_OF([r]))[0] : null; },
+    info: (id) => run(from("student_info").select("*").eq("student_id", id).maybeSingle()),
+    allInfo: async () => Object.fromEntries((await all(() => from("student_info").select("*").order("student_id"))).map((r) => [r.student_id, r])),
+    usernames: async () => (await all(() => from("profiles").select("username").order("username"))).map((r) => r.username),
+    create: (users, onProgress) => inBatches("create", users, onProgress),
+    resetPasswords: (users, onProgress) => inBatches("reset", users, onProgress),
+    remove: (id) => accounts({ action: "delete", id }),
+    update: (id, fields) => must(from("profiles").update(fields).eq("id", id)),
+    saveInfo: (id, fields) => run(from("student_info").upsert({ student_id: id, ...fields })),
+    setActive: (id, is_active) => must(from("profiles").update({ is_active }).eq("id", id)),
+    archive: (id, reason) => must(from("profiles").update({ archived_at: new Date().toISOString(), archive_reason: reason, is_active: false }).eq("id", id)),
+    restore: (id) => must(from("profiles").update({ archived_at: null, archive_reason: null, is_active: true }).eq("id", id)),
+  };
+
+  /* ---------- الحضور ---------- */
+  const attendance = {
+    session: (sectionId, date, period) => run(from("attendance_sessions").select("*").eq("section_id", sectionId).eq("date", date).eq("period", period).maybeSingle()),
+    day: (date) => all(() => from("attendance_sessions").select("*").eq("date", date).order("section_id").order("period")),
+    save: (scheduleId, date, students, entries) => rpc("save_attendance", { p_schedule: scheduleId, p_date: date, p_students: students, p_entries: entries }),
+    ofStudent: (id, a, b) => rpc("student_attendance", { p_student: id, p_from: a, p_to: b }),
+    report: (a, b, sectionId) => rpc("attendance_report", { p_from: a, p_to: b, p_section: sectionId || null }),
+  };
+
+  /* ---------- الدرجات ---------- */
+  const num = (rows) => rows.map((m) => ({ ...m, score: Number(m.score) }));
+  const marks = {
+    /** sectionId رقم أو قائمة أرقام. */
+    ofSection: async (sectionId, assessmentIds, subjectId) => (assessmentIds.length ? num(await all(() => {
+      let q = from("marks").select("*").in("section_id", [].concat(sectionId)).in("assessment_id", assessmentIds);
+      if (subjectId) q = q.eq("subject_id", subjectId);
+      return q.order("student_id").order("assessment_id").order("subject_id");
+    })) : []),
+    ofStudent: async (id) => num(await all(() => from("marks").select("*").eq("student_id", id).order("assessment_id").order("subject_id"))),
+    save: (sectionId, subjectId, rows) => rpc("save_marks", { p_section: sectionId, p_subject: subjectId, p_rows: rows }),
+    progress: (termId) => rpc("marks_progress", { p_term: termId }),
+    audit: (page, size) => run(from("mark_audit").select("*", { count: "exact" }).order("id", { ascending: false }).range((page - 1) * size, page * size - 1)),
+  };
+
+  /* ---------- المصادر والملاحظات والأخبار ---------- */
+  const resources = {
+    list: async (filter) => {
+      const [rows, sections, subjects, teachers] = await Promise.all([
+        all(() => from("resources").select("*").match(filter).order("id", { ascending: false })), academic.listSections(), academic.listSubjects(), directory.teachersMap()]);
+      const sec = byId(sections), sub = byId(subjects);
+      return rows.map((r) => ({ ...r, section: sec[r.section_id], subject: sub[r.subject_id], teacher: teachers[r.teacher_id] || null }));
+    },
     /** رفع ملف إلى التخزين ثم تسجيله. اسم الملف في التخزين لاتيني آمن، والاسم الأصلي يُحفظ في الجدول. */
-    uploadResource: async ({ file, title, subject_id, section_id, teacher_id }) => {
-      const c = need();
+    upload: async ({ file, title, subject_id, section_id, teacher_id }) => {
+      const store = need().storage.from(BUCKET);
       const ext = (file.name.match(/\.[A-Za-z0-9]{1,8}$/) || [""])[0].toLowerCase();
       const path = `${teacher_id}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-      const { error: upErr } = await c.storage.from(BUCKET).upload(path, file, { contentType: file.type || undefined });
-      if (upErr) throw upErr;
-      try {
-        await run(
-          c.from("resources").insert({ title: title.trim(), file_path: path, file_name: file.name, subject_id, section_id, teacher_id }),
-        );
-      } catch (e) {
-        await c.storage.from(BUCKET).remove([path]);
-        throw e;
-      }
+      const { error } = await store.upload(path, file, { contentType: file.type || undefined });
+      if (error) throw error;
+      try { await run(from("resources").insert({ title: title.trim(), file_path: path, file_name: file.name, subject_id, section_id, teacher_id })); }
+      catch (e) { await store.remove([path]); throw e; }
     },
-    deleteResource: async (res) => {
-      await run(from("resources").delete().eq("id", res.id));
-      await need().storage.from(BUCKET).remove([res.file_path]);
-    },
-    sendFeedback: (teacherId, studentIds, message) =>
-      run(from("feedbacks").insert(studentIds.map((student_id) => ({ teacher_id: teacherId, student_id, message: message.trim() })))),
-    /** الحصص التي سُجّل لها حضور في تاريخ معيّن: [scheduleId, ...] */
-    takenAttendance: async (scheduleIds, date) => {
-      if (!scheduleIds.length) return [];
-      const rows = await run(from("attendance").select("schedule_id").in("schedule_id", scheduleIds).eq("date", date));
-      return [...new Set(rows.map((r) => r.schedule_id))];
-    },
-    myFeedbacks: async (teacherId, page, size) => {
-      const lo = (page - 1) * size;
-      const { data, count } = await run(
-        from("feedbacks").select("*", { count: "exact" }).eq("teacher_id", teacherId).order("created_at", { ascending: false }).range(lo, lo + size - 1),
-      );
+    remove: async (res) => { await must(from("resources").delete().eq("id", res.id)); await need().storage.from(BUCKET).remove([res.file_path]); },
+  };
+  const feedback = {
+    send: (teacherId, studentIds, message) => run(from("feedbacks").insert(studentIds.map((student_id) => ({ teacher_id: teacherId, student_id, message: message.trim() })))),
+    byTeacher: async (teacherId, page, size) => {
+      const { data, count } = await run(from("feedbacks").select("*", { count: "exact" }).eq("teacher_id", teacherId).order("id", { ascending: false }).range((page - 1) * size, page * size - 1));
       return { rows: data || [], total: count || 0 };
     },
+    ofStudent: (uid) => all(() => from("feedbacks").select("*").eq("student_id", uid).order("id", { ascending: false })),
   };
-
-  /* ---------- الطالب ---------- */
-  const student = {
-    myAttendance: (uid) =>
-      run(
-        from("attendance")
-          .select("*, schedule:schedules(id, period, teacher_id, subject:subjects(id, name))")
-          .eq("student_id", uid)
-          .order("date", { ascending: false }),
-      ),
-    myGrades: (uid) => run(from("grade_records").select("*").eq("student_id", uid).order("recorded_at", { ascending: false })),
-    sectionResources: (sectionId) =>
-      sectionId
-        ? run(from("resources").select("*, subject:subjects(id, name)").eq("section_id", sectionId).order("uploaded_at", { ascending: false }))
-        : Promise.resolve([]),
-    myFeedbacks: (uid) => run(from("feedbacks").select("*").eq("student_id", uid).order("created_at", { ascending: false })),
-    section: (sectionId) =>
-      sectionId ? run(from("sections").select(SECTION_SELECT).eq("id", sectionId).maybeSingle()) : Promise.resolve(null),
-  };
-
-  /* ---------- الأخبار ---------- */
   const news = {
     list: () => run(from("announcements").select("*").order("created_at", { ascending: false }).limit(60)),
     add: (row) => run(from("announcements").insert(row)),
-    update: (id, row) => run(from("announcements").update(row).eq("id", id)),
-    remove: (id) => run(from("announcements").delete().eq("id", id)),
+    update: (id, row) => must(from("announcements").update(row).eq("id", id)),
+    remove: (id) => must(from("announcements").delete().eq("id", id)),
   };
+  const admin = { overview: (todayISO) => rpc("admin_overview", { p_today: todayISO, p_days: 14 }) };
 
-  /* ---------- إحصاءات المسؤول (طلب واحد) ---------- */
-  const admin = {
-    overview: async (todayISO) => {
-      const { data, error } = await need().rpc("admin_overview", { p_today: todayISO, p_days: 14 });
-      if (error) throw error;
-      return data;
+  /* ---------- النسخ الاحتياطي ---------- */
+  const TABLES = [["school_settings", "id"], ["grades", "id"], ["sections", "id"], ["subjects", "id"], ["academic_years", "id"], ["terms", "id"], ["assessments", "id"],
+    ["profiles", "id"], ["student_info", "student_id"], ["enrollments", "student_id", "year_id"], ["assignments", "id"], ["schedules", "id"],
+    ["attendance_sessions", "section_id", "date", "period"], ["marks", "student_id", "assessment_id", "subject_id"], ["resources", "id"], ["feedbacks", "id"], ["announcements", "id"], ["mark_audit", "id"]];
+  const backup = {
+    export: async (onProgress) => {
+      const data = {};
+      for (let i = 0; i < TABLES.length; i++) {
+        const [t, ...keys] = TABLES[i];
+        onProgress && onProgress(i, TABLES.length);
+        data[t] = await all(() => keys.reduce((q, k) => q.order(k), from(t).select("*")));
+      }
+      return { app: "school", version: 2, created_at: new Date().toISOString(), data };
+    },
+    /** يتحقق من شكل الملف ويرجع ملخصه، أو يرمي خطأ مفهومًا. */
+    inspect: (file) => {
+      if (!file || file.app !== "school" || file.version !== 2 || !file.data || !Array.isArray(file.data.profiles)) throw new Error("هذا الملف ليس نسخة احتياطية من هذا النظام.");
+      return { created_at: file.created_at, students: file.data.profiles.filter((p) => p.role === "Student").length, marks: (file.data.marks || []).length, sessions: (file.data.attendance_sessions || []).length };
+    },
+    /** يستعيد كل الجداول ما عدا سجل التعديلات (mark_audit) فهو للقراءة فقط. */
+    restore: async (file, onProgress) => {
+      const list = TABLES.filter(([t]) => t !== "mark_audit");
+      const out = {};
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i][0], rows = file.data[t] || [];
+        onProgress && onProgress(i, list.length);
+        out[t] = { total: rows.length, done: 0 };
+        for (let k = 0; k < rows.length; k += 300) out[t].done += await rpc("admin_restore", { p_table: t, p_rows: rows.slice(k, k + 300) });
+      }
+      return out;
     },
   };
 
@@ -291,38 +302,41 @@
 
   /* ---------- ذاكرة مؤقتة للقراءة ----------
      - تُعاد النتيجة فورًا إن كانت أحدث من 30 ثانية، ويُدمج الطلب المتزامن المتكرر.
-     - أي عملية كتابة تمسح الذاكرة كاملة فلا يرى المستخدم بيانات قديمة بعد تعديله. */
+     - أي عملية كتابة تمسح الذاكرة كاملة (حتى عند الفشل) فلا يرى المستخدم بيانات قديمة بعد تعديله. */
   const TTL = 30000;
   const memo = new Map();
-  const bust = () => memo.clear();
-  const reads = (name, group, writes) => {
+  let gen = 0;
+  const bust = () => { gen++; memo.clear(); };
+  const cached = (name, group, reads) => {
     Object.keys(group).forEach((k) => {
       const fn = group[k];
-      if (writes.includes(k)) {
-        group[k] = async (...a) => { const r = await fn(...a); bust(); return r; };
-      } else {
-        group[k] = (...a) => {
-          const key = name + "." + k + JSON.stringify(a.map((x) => (x && typeof x === "object" && !Array.isArray(x) ? "o" : x)));
-          const hit = memo.get(key);
-          if (hit && (hit.promise || Date.now() - hit.at < TTL)) return hit.promise || Promise.resolve(hit.data);
-          const promise = fn(...a).then((data) => { memo.set(key, { data, at: Date.now() }); return data; }, (e) => { memo.delete(key); throw e; });
-          memo.set(key, { promise });
-          return promise;
-        };
-      }
+      if (typeof fn !== "function") return;
+      if (!reads.includes(k)) { group[k] = async (...a) => { try { return await fn(...a); } finally { bust(); } }; return; }
+      group[k] = (...a) => {
+        const key = name + "." + k + JSON.stringify(a);
+        const hit = memo.get(key);
+        if (hit && (hit.promise || Date.now() - hit.at < TTL)) return hit.promise || Promise.resolve(hit.data);
+        const mine = gen;
+        const promise = fn(...a).then((data) => { if (mine === gen) memo.set(key, { data, at: Date.now() }); return data; }, (e) => { if (mine === gen) memo.delete(key); throw e; });
+        memo.set(key, { promise });
+        return promise;
+      };
     });
   };
-  reads("academic", academic, ["addSection", "updateSection", "deleteSection", "addSubject", "updateSubject", "deleteSubject"]);
-  reads("people", people, ["create", "update", "setTeacherSubjects", "setActive", "remove"]);
-  reads("schedules", schedules, ["add", "remove"]);
-  reads("teacher", teacher, ["saveAttendance", "saveGrades", "uploadResource", "deleteResource", "sendFeedback"]);
-  reads("student", student, []);
-  reads("news", news, ["add", "update", "remove"]);
-  reads("admin", admin, []);
-  reads("directory", directory, ["clear"]);
+  cached("year", year, ["context", "enrollments", "studentHistory"]);
+  cached("academic", academic, ["listGrades", "listSections", "listSubjects", "listAssignments"]);
+  cached("schedules", schedules, ["list"]);
+  cached("directory", directory, ["teachersMap"]);
+  cached("people", people, ["list", "ofSections", "get", "info", "allInfo", "usernames"]);
+  cached("attendance", attendance, ["session", "day", "ofStudent", "report"]);
+  cached("marks", marks, ["ofSection", "ofStudent", "progress", "audit"]);
+  cached("resources", resources, ["list"]);
+  cached("feedback", feedback, ["byTeacher", "ofStudent"]);
+  cached("news", news, ["list"]);
+  cached("admin", admin, ["overview"]);
 
   window.SchoolAPI = {
-    hasConfig, libLoaded, ready: !!client, config: cfg, bust,
-    auth, academic, people, schedules, directory, teacher, student, news, admin, fileUrl,
+    hasConfig, libLoaded, ready: !!client, config: cfg, bust, stageAssessments,
+    auth, school, year, academic, schedules, directory, people, attendance, marks, resources, feedback, news, admin, backup, fileUrl,
   };
 })();

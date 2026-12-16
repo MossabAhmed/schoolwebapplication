@@ -30,15 +30,13 @@ assert.equal(sch.teacherConflict(rows, "t9", "Sunday", 1), null);
 assert.equal(sch.sectionLabel({ name: "أ", grade: { name: "الأول الثانوي" } }), "الأول الثانوي - شعبة أ");
 
 // الحضور والدرجات
-assert.deepEqual(stats.attendanceSummary([]), { total: 0, present: 0, absent: 0, rate: 100 });
-assert.deepEqual(stats.attendanceSummary([{ status: "Present" }, { status: "Absent" }, { status: "Present" }]), { total: 3, present: 2, absent: 1, rate: 66.7 });
-assert.equal(stats.parseScore("18.555"), 18.56);
-assert.equal(stats.parseScore(""), null);
-assert.equal(stats.parseScore("abc"), null);
-assert.equal(stats.parseScore("-1"), null);
-assert.equal(stats.parseScore("1000"), null, "أكبر من حد numeric(5,2)");
-assert.equal(stats.parseScore("0"), 0, "الصفر درجة صالحة");
-assert.deepEqual(stats.distinctExamTitles([{ exam_title: "أ" }, { exam_title: "أ" }, { exam_title: " " }, { exam_title: null }, { exam_title: "ب" }]), ["أ", "ب"]);
+assert.equal(stats.attendanceSummary([]).rate, null, "بلا سجلات لا توجد نسبة");
+assert.deepEqual(stats.attendanceSummary([{ status: "P" }, { status: "A" }, { status: "L" }, { status: "E" }]), { total: 4, present: 2, absent: 1, excused: 1, late: 1, rate: 50 }, "المتأخر حاضر، والعذر غياب");
+assert.deepEqual(stats.parseScore("18.555", 20), { value: 18.56 });
+assert.deepEqual(stats.parseScore("", 20), { empty: true });
+assert.deepEqual(stats.parseScore("0", 20), { value: 0 }, "الصفر درجة صالحة");
+assert.deepEqual(stats.parseScore("12٫5", 20), { value: 12.5 }, "فاصلة عربية");
+for (const bad of ["abc", "-1", "20.01", "NaN", "Infinity"]) assert.deepEqual(stats.parseScore(bad, 20), { bad: true }, bad);
 const p = { first_name: "سالم", last_name: "علي", username: "20001" };
 assert.ok(stats.matchesQuery(p, "سال") && stats.matchesQuery(p, "2000") && stats.matchesQuery(p, "سالم علي") && !stats.matchesQuery(p, "خالد"));
 
@@ -50,9 +48,11 @@ assert.equal(auth.toEmail("a@b.com", "school.local"), "a@b.com");
 assert.equal(auth.isEnrollmentNumber("12345"), true);
 assert.equal(auth.isEnrollmentNumber("1234"), false);
 assert.equal(auth.isEnrollmentNumber("1234a"), false);
-assert.equal(auth.defaultPassword("12345").length >= auth.MIN_PASSWORD, true, "كلمة المرور الأولية تحقق حد Supabase");
-assert.notEqual(auth.validatePassword("12345"), "");
-assert.equal(auth.validatePassword("123456"), "");
+const pw = auth.generatePassword();
+assert.match(pw, /^[a-km-np-z]{4}[2-9]{4}$/); assert.equal(auth.validatePassword(pw), "");
+assert.notEqual(auth.generatePassword(), auth.generatePassword());
+assert.ok(auth.isAdminLogin("deputy1") && !auth.isAdminLogin("12345") && !auth.isAdminLogin("مدير"));
+assert.notEqual(auth.validatePassword("1234567"), "");
 let seq = 0;
 assert.equal(auth.generateEnrollment(["10000"], () => seq++ / 90000), "10001", "يتجاوز المستخدم");
 assert.match(auth.generateEnrollment([]), /^\d{5}$/);
@@ -75,10 +75,6 @@ assert.equal(sch.currentPeriod(at(8, 47), T).period, 2, "الاستراحة تش
 assert.equal(sch.currentPeriod(at(12, 0), T).state, "after");
 assert.equal(sch.currentPeriod(at(9, 0), []).state, "after", "بلا مواعيد");
 
-assert.equal(stats.average([]), null);
-assert.equal(stats.average([{ score: 10 }, { score: "15" }]), 12.5);
-const ex = stats.examAverages([{ exam_title: "ب", score: 10, recorded_at: "2026-02-01" }, { exam_title: "أ", score: 20, recorded_at: "2026-01-01" }, { exam_title: "أ", score: 10, recorded_at: "2026-01-02" }]);
-assert.deepEqual(ex.map((e) => [e.title, e.avg]), [["أ", 15], ["ب", 10]], "مرتبة زمنيًا وبمتوسط صحيح");
 assert.equal(stats.initials("سالم علي"), "سع");
 assert.equal(stats.initials("خالد"), "خ");
 assert.equal(stats.initials(""), "؟");

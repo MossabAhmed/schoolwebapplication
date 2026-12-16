@@ -11,7 +11,7 @@
       ? h(name, first, ...rest)
       : h(name, null, first, ...rest);
   const E = {};
-  ["div", "span", "p", "h1", "h2", "h3", "h4", "button", "input", "select", "option", "textarea", "label", "table", "thead", "tbody", "tr", "th", "td", "form", "a", "b", "ul", "ol", "datalist", "li", "small", "strong", "section", "kbd", "aside", "nav", "main", "header", "img"].forEach((n) => (E[n] = tag(n)));
+  ["div", "span", "p", "h1", "h2", "h3", "h4", "button", "input", "select", "option", "textarea", "label", "table", "thead", "tbody", "tr", "th", "td", "form", "a", "b", "ul", "ol", "datalist", "li", "small", "strong", "section", "kbd", "aside", "nav", "main", "header", "img", "br"].forEach((n) => (E[n] = tag(n)));
 
   /* ---------- الأيقونات (خطية 24×24) ---------- */
   const P = (d) => ["path", { d }];
@@ -56,6 +56,11 @@
     trend: [PL("22 7 13.5 15.5 8.5 10.5 2 17"), PL("16 7 22 7 22 13")],
     megaphone: [P("M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1z"), P("M15.5 8.5a5 5 0 0 1 0 7"), P("M18.5 6a9 9 0 0 1 0 12")],
     sparkles: [P("M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"), P("M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z")],
+    menu: [L(3, 6, 21, 6), L(3, 12, 21, 12), L(3, 18, 21, 18)],
+    key: [C(7.5, 15.5, 5.5), P("M11.4 11.6 21 2"), P("M15.5 7.5l3 3L22 7l-3-3")],
+    archive: [R(1, 3, 22, 5, 1), P("M21 8v13H3V8"), L(10, 12, 14, 12)],
+    link: [P("M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"), P("M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7")],
+    settings: [C(12, 12, 3), P("M12 1v4M12 19v4M4.2 4.2l2.9 2.9M16.9 16.9l2.9 2.9M1 12h4M19 12h4M4.2 19.8l2.9-2.9M16.9 7.1l2.9-2.9")],
     wand: [P("M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M12.2 6.2 11 5"), P("M15 9l-12 12")],
   };
   function Icon({ name, size }) {
@@ -119,8 +124,8 @@
         unlockScroll();
       };
     }, []);
-    return E.div(
-      { className: "modal-backdrop", onMouseDown: (e) => e.target === e.currentTarget && onClose() },
+    return window.ReactDOM.createPortal(E.div(
+      { className: "modal-backdrop", dir: "rtl", onMouseDown: (e) => e.target === e.currentTarget && onClose() },
       E.div(
         { className: "modal" + (wide ? " modal-wide" : ""), role: "dialog", "aria-modal": "true", "aria-label": title, onMouseDown: (e) => e.stopPropagation() },
         E.div({ className: "modal-head" },
@@ -128,7 +133,7 @@
           E.button({ type: "button", className: "icon-btn", onClick: onClose, "aria-label": "إغلاق" }, h(Icon, { name: "x", size: 20 }))),
         E.div({ className: "modal-body" }, children),
       ),
-    );
+    ), document.body);
   }
 
   /* ---------- أدوات النماذج ---------- */
@@ -155,8 +160,34 @@
       E.span({ className: "stat-body" }, E.span({ className: "stat-label" }, label), E.span({ className: "stat-value" }, value), sub && E.span({ className: "stat-sub" }, sub)));
   const Pill = ({ kind, children }) => E.span({ className: "pill pill-" + (kind || "unknown") }, E.span({ className: "pill-dot" }), children);
 
+  /** تبويبات داخل الصفحة: items = [[key, label]] */
+  const Tabs = ({ items, value, onChange }) =>
+    E.div({ className: "chips", role: "tablist" }, ...items.map(([k, l]) => E.button({ key: k, type: "button", role: "tab", "aria-selected": k === value, className: "chip" + (k === value ? " active" : ""), onClick: () => onChange(k) }, l)));
+
+  /** جدول يتحول إلى بطاقات على الهاتف. cols = [{ label, cell(row), className, actions }]. step = عدد الصفوف قبل «إظهار المزيد». */
+  function DataTable({ cols, rows, rowKey, step, empty, icon }) {
+    const size = step || 50;
+    const [n, setN] = useState(size);
+    if (!rows.length) return h(Card, null, h(Empty, { icon: icon || "file" }, empty || "لا توجد نتائج."));
+    return h(Card, { className: "card-flush" },
+      E.div({ className: "table-wrap" }, E.table({ className: "cards" },
+        E.thead(E.tr(...cols.map((c, i) => E.th({ key: i }, c.label)))),
+        E.tbody(...rows.slice(0, n).map((r, k) => E.tr({ key: rowKey ? rowKey(r) : r.id || k },
+          ...cols.map((c, i) => E.td({ key: i, className: (c.className || "") + (c.actions ? " actions" : "") + (i === 0 ? " lead" : ""), "data-label": i === 0 || c.actions ? undefined : c.label }, c.cell(r, k)))))))),
+      rows.length > n ? E.button({ type: "button", className: "more-btn", onClick: () => setN(n + size) }, `إظهار المزيد (${rows.length - n})`) : null);
+  }
+
+  /* ---------- تغييرات غير محفوظة: تحذير قبل مغادرة كشف الدرجات أو الحضور ---------- */
+  const dirty = { on: false };
+  function useDirty(flag) {
+    useEffect(() => { dirty.on = !!flag; return () => { dirty.on = false; }; }, [flag]);
+  }
+  /** يرجع true إن جاز المغادرة. */
+  const mayLeave = () => { if (!dirty.on) return true; if (!window.confirm("لديك تغييرات لم تُحفظ. هل تريد تركها؟")) return false; dirty.on = false; return true; };
+  window.addEventListener("beforeunload", (e) => { if (dirty.on) { e.preventDefault(); e.returnValue = ""; } });
+
   /** حذف بتأكيد سريع داخل نفس السطر (مثل المرجع). */
-  function DeleteButton({ onConfirm, label, title }) {
+  function DeleteButton({ onConfirm, label, title, icon }) {
     const [ask, setAsk] = useState(false);
     const [busy, setBusy] = useState(false);
     if (ask) {
@@ -164,7 +195,7 @@
         E.button({ type: "button", className: "btn btn-danger btn-xs", disabled: busy, onClick: async () => { setBusy(true); try { await onConfirm(); } finally { setBusy(false); setAsk(false); } } }, busy ? "..." : "تأكيد"),
         E.button({ type: "button", className: "btn btn-xs", disabled: busy, onClick: () => setAsk(false) }, "إلغاء"));
     }
-    return E.button({ type: "button", className: "icon-btn danger", title: title || "حذف", "aria-label": title || "حذف", onClick: () => setAsk(true) }, h(Icon, { name: "trash", size: 16 }));
+    return E.button({ type: "button", className: "icon-btn danger", title: title || "حذف", "aria-label": title || "حذف", onClick: () => setAsk(true) }, h(Icon, { name: icon || "trash", size: 16 }));
   }
 
   /* ---------- خطاف التحميل: «قديم أثناء التحديث» (stale-while-revalidate) ----------
@@ -227,5 +258,5 @@
     return v;
   }
 
-  window.SchoolUI = { React, h, E, Icon, Avatar, useNow, clearCache, downloadText, toast, ToastHost, Modal, Field, Spinner, ErrorBox, Empty, Card, PageHead, StatCard, Pill, DeleteButton, useAsync, useDebounced };
+  window.SchoolUI = { React, h, E, Icon, Avatar, useNow, clearCache, downloadText, toast, ToastHost, Modal, Field, Spinner, ErrorBox, Empty, Card, PageHead, StatCard, Pill, DeleteButton, Tabs, DataTable, useDirty, mayLeave, useAsync, useDebounced };
 })();

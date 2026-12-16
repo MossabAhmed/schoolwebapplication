@@ -27,13 +27,17 @@
   };
   const MONTH_LABELS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
 
-  const PERIODS = [1, 2, 3, 4, 5, 6, 7];
-  const ATTENDANCE_STATUS = { PRESENT: "Present", ABSENT: "Absent" };
-  const ATTENDANCE_LABELS = { Present: "حاضر", Absent: "غائب" };
+  /** أقصى عدد حصص في اليوم. العدد المستخدم فعلًا يأتي من إعدادات المدرسة. */
+  const PERIODS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  /** حالات الحضور كما تُخزَّن. «غياب بعذر» يُحسب غيابًا في النسبة، و«متأخر» يُحسب حضورًا. */
+  const ATTENDANCE_STATUS = { PRESENT: "P", ABSENT: "A", LATE: "L", EXCUSED: "E" };
+  const ATTENDANCE_LABELS = { P: "حاضر", A: "غائب", L: "متأخر", E: "غياب بعذر" };
+  const ATTENDANCE_KINDS = { P: "complete", A: "bad", L: "new", E: "progress" };
+  const STAGES = { primary: "الابتدائية", middle: "الإعدادية", secondary: "الثانوية" };
   const FEEDBACKS_PAGE_SIZE = 6;
 
   return {
     ROLES, ROLE_LABELS, SCHOOL_DAYS, WEEK_DAYS, DAY_LABELS, MONTH_LABELS,
-    PERIODS, ATTENDANCE_STATUS, ATTENDANCE_LABELS, FEEDBACKS_PAGE_SIZE,
+    PERIODS, ATTENDANCE_STATUS, ATTENDANCE_LABELS, ATTENDANCE_KINDS, STAGES, FEEDBACKS_PAGE_SIZE,
   };
 });
