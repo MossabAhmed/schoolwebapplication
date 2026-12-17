@@ -29,7 +29,7 @@
 
   function SchoolForm({ onSettings }) {
     const s = API.school.current;
-    const [f, setF] = useState({ name: s.name, logo: s.logo, phone: s.phone, address: s.address, principal: s.principal, pass_percent: String(s.pass_percent), show_rank: s.show_rank });
+    const [f, setF] = useState({ name: s.name, logo: s.logo, phone: s.phone, address: s.address, principal: s.principal, pass_percent: String(s.pass_percent), show_rank: s.show_rank, retake_max_subjects: String(s.retake_max_subjects), retake_cap: s.retake_cap });
     const [periods, setPeriods] = useState(s.periods.map((p) => [...p]));
     const [busy, setBusy] = useState(false);
     const set = (k, v) => setF((c) => ({ ...c, [k]: v }));
@@ -39,9 +39,11 @@
       const pass = Number(D.auth.normalizeDigits(f.pass_percent));
       if (!f.name.trim()) return toast.error("اكتب اسم المدرسة.");
       if (!(pass >= 1 && pass <= 100)) return toast.error("نسبة النجاح من 1 إلى 100.");
+      const retakeMax = Number(D.auth.normalizeDigits(f.retake_max_subjects));
+      if (!Number.isInteger(retakeMax) || retakeMax < 0 || retakeMax > 30) return toast.error("عدد مواد الدور الثاني رقم صحيح من 0 إلى 30.");
       for (let i = 0; i < periods.length; i++) if (!periods[i][0] || !periods[i][1] || periods[i][0] >= periods[i][1] || (i && periods[i][0] < periods[i - 1][1])) return toast.error(`راجع موعد الحصة ${i + 1}: كل حصة تبدأ بعد نهاية السابقة.`);
       setBusy(true);
-      try { await API.school.saveSettings({ ...f, name: f.name.trim(), pass_percent: pass, periods }); toast.success("تم حفظ الإعدادات."); onSettings(); } catch (e2) { toast.error(err(e2)); }
+      try { await API.school.saveSettings({ ...f, name: f.name.trim(), pass_percent: pass, retake_max_subjects: retakeMax, periods }); toast.success("تم حفظ الإعدادات."); onSettings(); } catch (e2) { toast.error(err(e2)); }
       setBusy(false);
     };
     const addPeriod = () => { const last = periods[periods.length - 1] || ["07:10", "07:55"], m = (t, d) => { const x = Math.min(D.schedule.toMin(t) + d, 1439); return `${String(Math.floor(x / 60)).padStart(2, "0")}:${String(x % 60).padStart(2, "0")}`; }; setPeriods([...periods, [m(last[1], 5), m(last[1], 50)]]); };
@@ -50,9 +52,10 @@
         E.div({ className: "row", style: { marginBottom: 14 } }, f.logo ? E.img({ src: f.logo, alt: "الشعار", style: { width: 64, height: 64, objectFit: "contain" } }) : h(BrandMark, { big: true }),
           E.label({ className: "btn btn-sm", style: { cursor: "pointer" } }, h(Icon, { name: "upload", size: 15 }), "اختيار الشعار", E.input({ type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true, onChange: async (e) => { const file = e.target.files[0]; if (file) try { set("logo", await shrink(file)); } catch (x) { toast.error(err(x)); } } })), f.logo ? E.button({ type: "button", className: "btn btn-sm", onClick: () => set("logo", "") }, "إزالة") : null),
         E.div({ className: "grid grid-2" }, text("name", "اسم المدرسة", 80), text("principal", "اسم المدير", 80), text("phone", "الهاتف", 40), text("address", "العنوان", 120))),
-      h(Card, null, E.h2({ className: "section-title" }, "النتائج"), E.div({ className: "grid grid-2" }, h(Field, { label: "نسبة النجاح في المادة (%)" }, E.input({ className: "input num", inputMode: "decimal", value: f.pass_percent, onChange: (e) => set("pass_percent", e.target.value) })), E.label({ className: "check", style: { alignSelf: "center" } }, E.input({ type: "checkbox", checked: f.show_rank, onChange: (e) => set("show_rank", e.target.checked) }), "إظهار ترتيب الطالب في الشهادات"))),
+      h(Card, null, E.h2({ className: "section-title" }, "النتائج"), E.div({ className: "grid grid-2" }, h(Field, { label: "نسبة النجاح في المادة (%)" }, E.input({ className: "input num", inputMode: "decimal", value: f.pass_percent, onChange: (e) => set("pass_percent", e.target.value) })), E.label({ className: "check", style: { alignSelf: "center" } }, E.input({ type: "checkbox", checked: f.show_rank, onChange: (e) => set("show_rank", e.target.checked) }), "إظهار ترتيب الطالب في الشهادات"),
+        h(Field, { label: "أقصى عدد مواد لدخول الدور الثاني", hint: "0 = بلا حد." }, E.input({ className: "input num", inputMode: "numeric", value: f.retake_max_subjects, onChange: (e) => set("retake_max_subjects", e.target.value) })), E.label({ className: "check", style: { alignSelf: "center" } }, E.input({ type: "checkbox", checked: f.retake_cap, onChange: (e) => set("retake_cap", e.target.checked) }), "الناجح في الدور الثاني يأخذ نسبة النجاح فقط"))),
       h(Card, null, E.h2({ className: "section-title" }, `مواعيد الحصص (${periods.length} حصص في اليوم)`),
-        ...periods.map((p, i) => E.div({ key: i, className: "row", style: { marginBottom: 8, flexWrap: "nowrap" } }, E.b({ style: { width: 72, flexShrink: 0 } }, "الحصة " + (i + 1)), ...[0, 1].map((k) => E.input({ key: k, className: "input", type: "time", "aria-label": `${k ? "نهاية" : "بداية"} الحصة ${i + 1}`, value: p[k], onChange: (e) => setPeriods(periods.map((x, j) => (j === i ? (k ? [x[0], e.target.value] : [e.target.value, x[1]]) : x))) })),
+        ...periods.map((p, i) => E.div({ key: i, className: "row period-row" }, E.b({ style: { width: 64, flexShrink: 0 } }, "الحصة " + (i + 1)), ...[0, 1].map((k) => E.input({ key: k, className: "input", type: "time", "aria-label": `${k ? "نهاية" : "بداية"} الحصة ${i + 1}`, value: p[k], onChange: (e) => setPeriods(periods.map((x, j) => (j === i ? (k ? [x[0], e.target.value] : [e.target.value, x[1]]) : x))) })),
           i === periods.length - 1 && i > 0 ? E.button({ type: "button", className: "icon-btn danger", "aria-label": "حذف الحصة الأخيرة", onClick: () => setPeriods(periods.slice(0, -1)) }, h(Icon, { name: "trash", size: 16 })) : E.span({ style: { width: 32, flexShrink: 0 } }))),
         periods.length < D.constants.PERIODS.length ? E.button({ type: "button", className: "btn btn-sm", onClick: addPeriod }, h(Icon, { name: "plus", size: 15 }), "إضافة حصة") : null),
       E.div({ className: "sticky-save" }, E.button({ type: "submit", className: "btn btn-primary", disabled: busy }, busy ? "جارٍ الحفظ..." : "حفظ الإعدادات")));

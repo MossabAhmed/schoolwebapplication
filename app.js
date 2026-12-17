@@ -2,13 +2,13 @@
 (() => {
   "use strict";
   const SD = window.SchoolDomain, UI = window.SchoolUI, API = window.SchoolAPI, CM = window.SchoolCommon;
-  if (!SD || !SD.constants || !SD.schedule || !SD.stats || !SD.auth || !SD.news || !UI || !API || !CM || !window.SchoolCharts || !window.SchoolNews || !window.SchoolAdmin || !window.SchoolPeople || !window.SchoolStudy || !window.SchoolSettings || !window.SchoolSheets || !window.SchoolReports || !window.SchoolTeacher || !window.SchoolStudent) {
+  if (!SD || !SD.constants || !SD.schedule || !SD.stats || !SD.auth || !SD.news || !UI || !API || !CM || !window.SchoolCharts || !window.SchoolNews || !window.SchoolAdmin || !window.SchoolPeople || !window.SchoolStudy || !window.SchoolSettings || !window.SchoolSheets || !window.SchoolReports || !window.SchoolTeacher || !window.SchoolStudent || !window.SchoolGuide) {
     const root = document.getElementById("root");
     if (root) root.textContent = "تعذر تحميل ملفات النظام. تأكد من رفع مجلد src كاملًا مع الموقع.";
     throw new Error("School modules are missing");
   }
   const { React, h, E, Icon, Avatar, Modal, ToastHost, Spinner, useAsync, mayLeave } = UI;
-  const { useState, useEffect, useCallback, useMemo } = React;
+  const { useState, useEffect, useCallback, useMemo, useRef } = React;
   const { ADMIN: A, TEACHER: T, STUDENT: S } = SD.constants.ROLES;
   const NewsPage = (p) => h(window.SchoolNews.NewsPage, p);
 
@@ -23,6 +23,7 @@
   document.documentElement.setAttribute("data-theme", readTheme());
 
   /* ---------- القوائم لكل دور ---------- */
+  const GUIDE = { key: "guide", label: "إرشادات", icon: "help", C: (p) => h(window.SchoolGuide.GuidePage, p) };
   const NAV = {
     [A]: [
       { key: "dashboard", label: "لوحة الإدارة", icon: "dashboard", main: true, C: (p) => h(window.SchoolAdmin.AdminDashboard, p) },
@@ -38,6 +39,7 @@
       { key: "news", label: "الأخبار", icon: "megaphone", C: NewsPage },
       { key: "year", label: "السنة الدراسية", icon: "school", C: (p) => h(window.SchoolStudy.YearPage, p) },
       { key: "settings", label: "الإعدادات", icon: "settings", C: (p) => h(window.SchoolSettings.SettingsPage, p) },
+      GUIDE,
     ],
     [T]: [
       { key: "dashboard", label: "لوحة المعلم", icon: "dashboard", main: true, C: (p) => h(window.SchoolTeacher.TeacherDashboard, p) },
@@ -48,6 +50,7 @@
       { key: "grading", label: "رصد الدرجات", short: "الدرجات", icon: "award", main: true, C: (p) => h(window.SchoolTeacher.TeacherGrading, p) },
       { key: "resources", label: "المصادر", icon: "file", C: (p) => h(window.SchoolTeacher.TeacherResources, p) },
       { key: "feedbacks", label: "الملاحظات", icon: "message", C: (p) => h(window.SchoolTeacher.TeacherFeedbacks, p) },
+      GUIDE,
     ],
     [S]: [
       { key: "dashboard", label: "لوحة الطالب", icon: "dashboard", main: true, C: (p) => h(window.SchoolStudent.StudentDashboard, p) },
@@ -57,12 +60,21 @@
       { key: "grades", label: "درجاتي", icon: "award", main: true, C: (p) => h(window.SchoolStudent.StudentGrades, p) },
       { key: "resources", label: "المصادر", icon: "file", C: (p) => h(window.SchoolStudent.StudentResources, p) },
       { key: "feedbacks", label: "الملاحظات", icon: "message", C: (p) => h(window.SchoolStudent.StudentFeedbacks, p) },
+      GUIDE,
     ],
   };
   const PASSWORD_ITEM = { key: "password", label: "كلمة المرور", icon: "lock" };
 
-  /** التوجيه عبر الجزء بعد # (#/attendance) ليعمل زر الرجوع بدون إعداد خادم. */
-  const readView = () => (location.hash.replace(/^#\/?/, "") || "dashboard").split("?")[0];
+  /** التوجيه عبر الجزء بعد # (#/student?id=...) ليعمل زر الرجوع وتحديث الصفحة بدون إعداد خادم. */
+  const readRoute = () => {
+    const [view, query] = location.hash.replace(/^#\/?/, "").split("?");
+    const params = Object.fromEntries(new URLSearchParams(query || ""));
+    return { hash: location.hash, view: view || "dashboard", params: Object.keys(params).length ? params : null };
+  };
+  const toHash = (key, params) => {
+    const q = new URLSearchParams(Object.entries(params || {}).filter(([, v]) => v !== null && v !== undefined)).toString();
+    return "#/" + key + (q ? "?" + q : "");
+  };
 
   /** جلب مسبق بعد الدخول: تُملأ الذاكرة قبل أن يضغط المستخدم على التبويبات فتظهر فورًا. */
   function prefetch(profile) {
@@ -77,8 +89,9 @@
 
   function Shell({ profile, email, onSignOut, onSettings }) {
     const items = NAV[profile.role] || [];
-    const [view, setView] = useState(readView());
-    const [params, setParams] = useState(null);
+    const [route, setRoute] = useState(readRoute);
+    const { view, params } = route;
+    const shown = useRef(route.hash); // عنوان الصفحة المعروضة الآن
     const [theme, setTheme] = useState(readTheme());
     const [palette, setPalette] = useState(false);
     const [more, setMore] = useState(false);
@@ -86,7 +99,14 @@
 
     useEffect(() => { prefetch(profile); }, [profile.id]);
     useEffect(() => {
-      const on = () => setView(readView());
+      const on = () => {
+        if (location.hash === shown.current) return;
+        // زر الرجوع في المتصفح أو الهاتف: إن رفض المستخدم ترك تغييراته نعيد عنوان الصفحة نفسها
+        if (!mayLeave()) { history.pushState(null, "", shown.current || "#/dashboard"); return; }
+        shown.current = location.hash;
+        setMore(false);
+        setRoute(readRoute());
+      };
       window.addEventListener("hashchange", on);
       const onKey = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette(true); } };
       window.addEventListener("keydown", onKey);
@@ -95,8 +115,9 @@
     const go = useCallback((key, p) => {
       setMore(false);
       if (!mayLeave()) return;
-      setParams(p || null);
-      if (location.hash !== "#/" + key) location.hash = "#/" + key; else setView(key);
+      const next = toHash(key, p);
+      if (location.hash !== next) { shown.current = next; location.hash = next; }
+      setRoute(readRoute());
       window.scrollTo(0, 0);
     }, []);
     const toggleTheme = () => {
@@ -185,6 +206,7 @@
     }, []);
 
     const signOut = async () => {
+      if (!mayLeave()) return;
       try { await API.auth.signOut(); } catch (e) {}
       API.bust(); UI.clearCache();
       location.hash = "";

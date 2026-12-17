@@ -7,7 +7,7 @@
   "use strict";
   const esc = (v) => String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[c]);
   const num = (v) => (v === null || v === undefined ? '<span class="zero">—</span>' : esc(v));
-  const FONT = '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin /><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" />';
+  const FONT = '<link rel="stylesheet" href="vendor/fonts/fonts.css" />';
 
   const css = (landscape) => `
     @page{size:A4 ${landscape ? "landscape" : "portrait"};margin:11mm 12mm 13mm}
@@ -34,6 +34,8 @@
     .cards{display:grid;grid-template-columns:1fr 1fr;gap:8mm}.card{border:1px dashed #9aa3a8;border-radius:10px;padding:12px 14px;break-inside:avoid}
     .card h3{margin:0 0 2px;font-size:14px}.card .k{color:var(--muted);font-size:10.5px}.card .v{font:700 17px ui-monospace,Consolas,monospace;direction:ltr;text-align:right;letter-spacing:1px}
     .slot b{display:block}.slot small{color:var(--muted)}
+    .copy{margin:0 0 12px;padding:7px 12px;border:1.5px dashed var(--bad);border-radius:8px;color:var(--bad);font-weight:700;text-align:center}
+    .unofficial{position:relative}.unofficial::after{content:"نسخة غير رسمية";position:absolute;inset:0;display:grid;place-items:center;font-size:64px;font-weight:800;color:rgba(165,50,42,.09);transform:rotate(-24deg);pointer-events:none}
     @media print{body{background:#fff}.page{width:auto;margin:0;padding:0}}`;
 
   const head = (school, title, sub) => `<header><div class="identity">${school.logo ? `<img class="logo" src="${esc(school.logo)}" alt="" />` : ""}<div><div class="school">${esc(school.name)}</div>
@@ -43,24 +45,27 @@
   const info = (pairs) => `<div class="info">${pairs.map(([k, v]) => `<div><small>${esc(k)}</small><b>${esc(v || "—")}</b></div>`).join("")}</div>`;
   const signs = (names) => `<div class="signs">${names.map((n) => `<div>${esc(n)}<i></i></div>`).join("")}</div>`;
 
-  /** شهادة طالب (أو أكثر، كل واحدة في صفحة). period = { type: "term"|"year", name, terms|assessments } */
-  const certificates = ({ school, yearName, periodName, isYear, list }) =>
+  /** شهادة طالب (أو أكثر، كل واحدة في صفحة). unofficial = يطبعها الطالب بنفسه: بعلامة واضحة وبلا توقيعات. */
+  const certificates = ({ school, yearName, periodName, isYear, list, unofficial }) =>
     doc("الشهادات - " + periodName, list.map(({ student, sectionName, result, rank, count, attendance }) => {
       const cols = result.rows.length ? result.rows[0].items : [];
-      return head(school, isYear ? "شهادة نهاية السنة" : "كشف درجات الطالب", `${periodName} — ${yearName}`) +
+      const same = cols.map((c, k) => result.rows.every((r) => r.items[k].max === c.max)), second = isYear && result.rows.some((r) => r.retake !== undefined);
+      const page = head(school, unofficial ? (isYear ? "نتيجة السنة" : "درجات الطالب") : isYear ? "شهادة نهاية السنة" : "كشف درجات الطالب", `${periodName} — ${yearName}`) +
+        (unofficial ? '<p class="copy">نسخة غير رسمية للاطلاع فقط. الشهادة المعتمدة تصدر من إدارة المدرسة.</p>' : "") +
         info([["اسم الطالب", student.name], ["رقم القيد", student.username], ["الصف والشعبة", sectionName], ["الترتيب", rank && school.show_rank ? `${rank} من ${count}` : "—"]]) +
-        `<table><thead><tr><th class="name">المادة</th>${cols.map((i) => `<th>${esc(isYear ? i.term.name + " %" : i.assessment.name)}<br>${isYear ? "" : "من " + esc(Number(i.assessment.max_score))}</th>`).join("")}<th>المجموع</th><th>من</th><th>النسبة</th><th>التقدير</th></tr></thead><tbody>` +
-        result.rows.map((r) => `<tr><td class="name">${esc(r.subject.name)}</td>${r.items.map((i) => `<td>${num(i.score)}</td>`).join("")}<td><b>${r.complete ? esc(r.total) : num(null)}</b></td><td>${esc(r.max)}</td><td class="${r.complete ? (r.passed ? "good" : "bad") : ""}">${r.complete ? esc(r.percent) + "%" : num(null)}</td><td>${r.complete ? esc(r.passed ? R.band(r.percent) : "لم يجتز") : num(null)}</td></tr>`).join("") +
-        `<tr class="total"><td class="name">المجموع العام</td><td colspan="${cols.length}"></td><td>${result.complete ? esc(result.total) : num(null)}</td><td>${esc(result.max)}</td><td>${result.percent === null ? num(null) : esc(result.percent) + "%"}</td><td>${esc(R.statusLabel(result))}</td></tr></tbody></table>` +
+        `<table><thead><tr><th class="name">المادة</th>${cols.map((i, k) => `<th>${esc(isYear ? i.term.name + " %" : i.assessment.name)}<br>${isYear || !same[k] ? "" : "من " + esc(i.max)}</th>`).join("")}${second ? "<th>الدور الثاني %</th>" : ""}<th>المجموع</th><th>من</th><th>النسبة</th><th>التقدير</th></tr></thead><tbody>` +
+        result.rows.map((r) => `<tr><td class="name">${esc(r.subject.name)}</td>${r.items.map((i, k) => `<td>${num(i.score)}${!isYear && !same[k] && i.score !== null ? " / " + esc(i.max) : ""}</td>`).join("")}${second ? `<td>${num(r.retake)}</td>` : ""}<td><b>${r.complete ? esc(r.total) : num(null)}</b></td><td>${esc(r.max)}</td><td class="${r.complete ? (r.passed ? "good" : "bad") : ""}">${r.complete ? esc(r.percent) + "%" : num(null)}</td><td>${r.complete ? esc(r.passed ? R.band(r.percent) : "لم يجتز") : num(null)}</td></tr>`).join("") +
+        `<tr class="total"><td class="name">المجموع العام</td><td colspan="${cols.length + (second ? 1 : 0)}"></td><td>${result.complete ? esc(result.total) : num(null)}</td><td>${esc(result.max)}</td><td>${result.percent === null ? num(null) : esc(result.percent) + "%"}</td><td>${esc(R.statusLabel(result))}</td></tr></tbody></table>` +
         (result.failed.length ? `<p class="note">المواد التي لم يجتزها: ${result.failed.map(esc).join("، ")}</p>` : "") +
         (attendance && attendance.total ? `<p class="note">الحضور: ${attendance.rate}% — غياب ${attendance.absent} حصة، بعذر ${attendance.excused}، تأخر ${attendance.late}.</p>` : "") +
-        signs(["رائد الفصل", "ولي الأمر", "مدير المدرسة" + (school.principal ? ": " + school.principal : "")]);
+        (unofficial ? "" : signs(["رائد الفصل", "ولي الأمر", "مدير المدرسة" + (school.principal ? ": " + school.principal : "")]));
+      return unofficial ? `<div class="unofficial">${page}</div>` : page;
     }));
 
   /** كشف درجات شعبة: طالب في كل صف ومادة في كل عمود. list = [{ name, username, result, rank }] */
   const sectionSheet = ({ school, yearName, periodName, sectionName, subjects, list }) =>
     doc("كشف درجات " + sectionName, [head(school, "كشف درجات الشعبة", `${sectionName} — ${periodName} — ${yearName}`) +
-      `<table><thead><tr><th>م</th><th class="name">الطالب</th>${subjects.map((s) => `<th>${esc(s.name)}</th>`).join("")}<th>المجموع</th><th>النسبة</th>${school.show_rank ? "<th>الترتيب</th>" : ""}<th>النتيجة</th></tr></thead><tbody>` +
+      `<table><thead><tr><th>م</th><th class="name">الطالب</th>${subjects.map((s, k) => `<th>${esc(s.name)}${list.length ? "<br>من " + esc(list[0].result.rows[k].max) : ""}</th>`).join("")}<th>المجموع</th><th>النسبة</th>${school.show_rank ? "<th>الترتيب</th>" : ""}<th>النتيجة</th></tr></thead><tbody>` +
       list.map((x, i) => `<tr><td>${i + 1}</td><td class="name">${esc(x.name)}</td>${x.result.rows.map((r) => `<td class="${r.complete && !r.passed ? "bad" : ""}">${r.complete ? esc(r.total) : num(null)}</td>`).join("")}<td><b>${x.result.complete ? esc(x.result.total) : num(null)}</b></td><td>${x.result.percent === null ? num(null) : esc(x.result.percent) + "%"}</td>${school.show_rank ? `<td>${num(x.rank)}</td>` : ""}<td class="${x.result.status === "passed" ? "good" : x.result.status === "failed" ? "bad" : ""}">${esc(R.statusLabel(x.result))}</td></tr>`).join("") +
       `</tbody></table>` + signs(["رصده", "راجعه", "مدير المدرسة" + (school.principal ? ": " + school.principal : "")])], true);
 
@@ -83,7 +88,9 @@
   const open = (html) => {
     const w = window.open("", "_blank");
     if (!w) return false;
-    w.document.open(); w.document.write(html); w.document.close();
+    w.document.open();
+    w.document.write(html.replace('href="vendor/', `href="${esc(new URL("vendor/", location.href.split("#")[0]).href)}`)); // النافذة الجديدة تحتاج رابطًا كاملًا للخط
+    w.document.close();
     let done = false;
     const go = () => { if (done || w.closed) return; done = true; w.focus(); w.print(); };
     const ready = w.document.fonts && w.document.fonts.ready ? w.document.fonts.ready : Promise.resolve();

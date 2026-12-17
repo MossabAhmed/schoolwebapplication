@@ -66,7 +66,7 @@
   };
 
   /* ---------- الإعدادات والسنة الدراسية ---------- */
-  const DEFAULTS = { name: cfg.SCHOOL_NAME || "مدرستي", logo: "", phone: "", address: "", principal: "", periods: [], pass_percent: 50, show_rank: true };
+  const DEFAULTS = { name: cfg.SCHOOL_NAME || "مدرستي", logo: "", phone: "", address: "", principal: "", periods: [], pass_percent: 50, show_rank: true, retake_max_subjects: 0, retake_cap: false };
   const school = {
     current: DEFAULTS,
     loadSettings: async () => {
@@ -79,14 +79,17 @@
 
   const numAssessment = (a) => ({ ...a, max_score: Number(a.max_score) });
   const year = {
-    /** { years, year (الحالية), terms: فصول كل السنوات ومع كل فصل عناصر تقييمه } */
+    /** { years, year (الحالية), terms: فصول كل السنوات ومع كل فصل عناصر تقييمه، ومع كل عنصر max_by = { المادة: درجتها الخاصة } } */
     context: async () => {
-      const [years, terms, assessments] = await Promise.all([
+      const [years, terms, assessments, special] = await Promise.all([
         run(from("academic_years").select("*").order("start_date", { ascending: false })),
         run(from("terms").select("*").order("year_id").order("seq")),
         all(() => from("assessments").select("*").order("id")),
+        all(() => from("assessment_max").select("*").order("assessment_id").order("subject_id")),
       ]);
-      const list = assessments.map(numAssessment).sort((a, b) => a.sort - b.sort || a.id - b.id);
+      const by = {};
+      special.forEach((x) => ((by[x.assessment_id] = by[x.assessment_id] || {})[x.subject_id] = Number(x.max_score)));
+      const list = assessments.map((a) => ({ ...numAssessment(a), max_by: by[a.id] || {} })).sort((a, b) => a.sort - b.sort || a.id - b.id);
       const full = terms.map((t) => ({ ...t, weight: Number(t.weight), assessments: list.filter((a) => a.term_id === t.id) }));
       const cur = years.find((y) => y.is_current) || null;
       return { years, year: cur, allTerms: full, terms: full.filter((t) => cur && t.year_id === cur.id) };
@@ -96,13 +99,19 @@
     addAssessment: (row) => run(from("assessments").insert(row)),
     updateAssessment: (id, fields) => must(from("assessments").update(fields).eq("id", id)),
     deleteAssessment: (id) => must(from("assessments").delete().eq("id", id)),
+    /** درجة عظمى خاصة بمادة في عنصر تقييم. null تعيدها إلى درجة العنصر العامة. */
+    setSubjectMax: (assessment_id, subject_id, max_score) => (max_score === null
+      ? must(from("assessment_max").delete().eq("assessment_id", assessment_id).eq("subject_id", subject_id))
+      : run(from("assessment_max").upsert({ assessment_id, subject_id, max_score }))),
+    addTerm: (name) => rpc("add_term", { p_name: name }),
+    deleteTerm: (id) => must(from("terms").delete().eq("id", id)),
     start: (name, start, end) => rpc("start_year", { p_name: name, p_start: start, p_end: end }),
     enrollments: (yearId) => all(() => from("enrollments").select("*").eq("year_id", yearId).order("student_id")),
     studentHistory: (studentId) => run(from("enrollments").select("*").eq("student_id", studentId).order("year_id", { ascending: false })),
     place: (rows) => rpc("place_students", { p_rows: rows }),
   };
-  /** عناصر تقييم فصل لمرحلة معيّنة. */
-  const stageAssessments = (term, stage) => term.assessments.filter((a) => a.stage === stage);
+  /** عناصر تقييم فصل لمرحلة معيّنة، وبالدرجات العظمى الخاصة بالمادة إن حُددت. */
+  const stageAssessments = (term, stage, subjectId) => term.assessments.filter((a) => a.stage === stage).map((a) => (subjectId ? { ...a, max_score: D.results.maxFor(a, subjectId) } : a));
 
   /* ---------- الصفوف والشعب والمواد والإسناد ---------- */
   const academic = {
@@ -187,14 +196,22 @@
     /** طلاب شعبة النشطون (للمعلم والمسؤول). */
     ofSections: async (ids) => (ids.length ? nameOrder(await all(() => from("profiles").select("*").eq("role", "Student").is("archived_at", null).in("section_id", ids).order("id"))) : []),
     get: async (id) => { const r = await run(from("profiles").select("*").eq("id", id).maybeSingle()); return r ? (await SECTION_OF([r]))[0] : null; },
-    info: (id) => run(from("student_info").select("*").eq("student_id", id).maybeSingle()),
+    /** بيانات الطالب ومعها ملاحظات الإدارة (جدول مستقل لا يقرؤه إلا المسؤول). */
+    info: async (id) => {
+      const [info, note] = await Promise.all([run(from("student_info").select("*").eq("student_id", id).maybeSingle()), run(from("student_notes").select("*").eq("student_id", id).maybeSingle())]);
+      return { ...(info || {}), notes: (note && note.notes) || "" };
+    },
     allInfo: async () => Object.fromEntries((await all(() => from("student_info").select("*").order("student_id"))).map((r) => [r.student_id, r])),
     usernames: async () => (await all(() => from("profiles").select("username").order("username"))).map((r) => r.username),
     create: (users, onProgress) => inBatches("create", users, onProgress),
     resetPasswords: (users, onProgress) => inBatches("reset", users, onProgress),
     remove: (id) => accounts({ action: "delete", id }),
     update: (id, fields) => must(from("profiles").update(fields).eq("id", id)),
-    saveInfo: (id, fields) => run(from("student_info").upsert({ student_id: id, ...fields })),
+    saveInfo: async (id, { notes, ...fields }) => {
+      await run(from("student_info").upsert({ student_id: id, ...fields }));
+      await people.saveNotes(id, notes || "");
+    },
+    saveNotes: (id, notes) => run(from("student_notes").upsert({ student_id: id, notes })),
     setActive: (id, is_active) => must(from("profiles").update({ is_active }).eq("id", id)),
     archive: (id, reason) => must(from("profiles").update({ archived_at: new Date().toISOString(), archive_reason: reason, is_active: false }).eq("id", id)),
     restore: (id) => must(from("profiles").update({ archived_at: null, archive_reason: null, is_active: true }).eq("id", id)),
@@ -220,6 +237,10 @@
     })) : []),
     ofStudent: async (id) => num(await all(() => from("marks").select("*").eq("student_id", id).order("assessment_id").order("subject_id"))),
     save: (sectionId, subjectId, rows) => rpc("save_marks", { p_section: sectionId, p_subject: subjectId, p_rows: rows }),
+    /** درجات الدور الثاني (من 100) لسنة، أو لطالب واحد في كل سنواته. */
+    retakes: async (yearId) => num(await all(() => from("retakes").select("*").eq("year_id", yearId).order("student_id").order("subject_id"))),
+    retakesOf: async (studentId) => num(await all(() => from("retakes").select("*").eq("student_id", studentId).order("year_id").order("subject_id"))),
+    saveRetakes: (rows) => rpc("save_retakes", { p_rows: rows }),
     progress: (termId) => rpc("marks_progress", { p_term: termId }),
     audit: (page, size) => run(from("mark_audit").select("*", { count: "exact" }).order("id", { ascending: false }).range((page - 1) * size, page * size - 1)),
   };
@@ -261,9 +282,9 @@
   const admin = { overview: (todayISO) => rpc("admin_overview", { p_today: todayISO, p_days: 14 }) };
 
   /* ---------- النسخ الاحتياطي ---------- */
-  const TABLES = [["school_settings", "id"], ["grades", "id"], ["sections", "id"], ["subjects", "id"], ["academic_years", "id"], ["terms", "id"], ["assessments", "id"],
-    ["profiles", "id"], ["student_info", "student_id"], ["enrollments", "student_id", "year_id"], ["assignments", "id"], ["schedules", "id"],
-    ["attendance_sessions", "section_id", "date", "period"], ["marks", "student_id", "assessment_id", "subject_id"], ["resources", "id"], ["feedbacks", "id"], ["announcements", "id"], ["mark_audit", "id"]];
+  const TABLES = [["school_settings", "id"], ["grades", "id"], ["sections", "id"], ["subjects", "id"], ["academic_years", "id"], ["terms", "id"], ["assessments", "id"], ["assessment_max", "assessment_id", "subject_id"],
+    ["profiles", "id"], ["student_info", "student_id"], ["student_notes", "student_id"], ["enrollments", "student_id", "year_id"], ["assignments", "id"], ["schedules", "id"],
+    ["attendance_sessions", "section_id", "date", "period"], ["marks", "student_id", "assessment_id", "subject_id"], ["retakes", "student_id", "year_id", "subject_id"], ["resources", "id"], ["feedbacks", "id"], ["announcements", "id"], ["mark_audit", "id"]];
   const backup = {
     export: async (onProgress) => {
       const data = {};
@@ -329,7 +350,7 @@
   cached("directory", directory, ["teachersMap"]);
   cached("people", people, ["list", "ofSections", "get", "info", "allInfo", "usernames"]);
   cached("attendance", attendance, ["session", "day", "ofStudent", "report"]);
-  cached("marks", marks, ["ofSection", "ofStudent", "progress", "audit"]);
+  cached("marks", marks, ["ofSection", "ofStudent", "retakes", "retakesOf", "progress", "audit"]);
   cached("resources", resources, ["list"]);
   cached("feedback", feedback, ["byTeacher", "ofStudent"]);
   cached("news", news, ["list"]);

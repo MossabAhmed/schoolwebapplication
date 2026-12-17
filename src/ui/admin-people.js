@@ -28,8 +28,13 @@
 
   /** ينشئ الحسابات بكلمات مرور عشوائية ويرجع قائمة لعرضها في CredentialsModal. */
   async function createPeople(persons, subOf, onProgress) {
-    const withPw = persons.map((p) => ({ ...p, password: D.auth.generatePassword() }));
+    // ملاحظات الإدارة تُحفظ منفصلة عن بيانات الطالب لأنها سرية
+    const withPw = persons.map((p) => { const { notes, ...info } = p.info || {}; return { ...p, info: p.info ? info : undefined, password: D.auth.generatePassword() }; });
     const res = await API.people.create(withPw, onProgress);
+    for (let i = 0; i < persons.length; i++) {
+      const notes = persons[i].info && persons[i].info.notes;
+      if (notes && res[i] && res[i].id) try { await API.people.saveNotes(res[i].id, notes); } catch (e) { toast.warn("أُنشئ الحساب، لكن لم تُحفظ الملاحظات الإدارية. أضفها من ملف الطالب."); }
+    }
     return withPw.map((p, i) => ({ name: fullName(p), sub: subOf(p), username: p.username, password: p.password, error: res[i] && res[i].error }));
   }
   async function resetPeople(persons, subOf, onProgress) {
@@ -46,7 +51,7 @@
     h(Field, { label: "اسم ولي الأمر" }, E.input({ className: "input", maxLength: 100, value: v.guardian_name, onChange: (e) => set("guardian_name", e.target.value) })),
     h(Field, { label: "هاتف ولي الأمر" }, E.input({ className: "input num", inputMode: "tel", maxLength: 30, value: v.guardian_phone, onChange: (e) => set("guardian_phone", D.auth.normalizeDigits(e.target.value)) })),
     h(Field, { label: "العنوان" }, E.input({ className: "input", maxLength: 200, value: v.address, onChange: (e) => set("address", e.target.value) })),
-    h(Field, { label: "ملاحظات إدارية" }, E.input({ className: "input", maxLength: 500, value: v.notes, onChange: (e) => set("notes", e.target.value) })));
+    h(Field, { label: "ملاحظات إدارية", hint: "سرية: لا يراها إلا حسابات الإدارة." }, E.input({ className: "input", maxLength: 500, value: v.notes, onChange: (e) => set("notes", e.target.value) })));
   const cleanInfo = (v) => ({ gender: v.gender || null, birth_date: v.birth_date || null, guardian_name: v.guardian_name.trim(), guardian_phone: v.guardian_phone.trim(), address: v.address.trim(), notes: v.notes.trim() });
 
   function AddPersonModal({ role, sections, onClose, onDone }) {
@@ -233,14 +238,14 @@
     const [creds, setCreds] = useState(null);
     const data = useAsync(async () => {
       const c = await API.year.context();
-      const [student, info, marks, subjects, sections, assignments, history, attendance, feedback, teachers] = await Promise.all([
+      const [student, info, marks, subjects, sections, assignments, history, attendance, feedback, teachers, retakes] = await Promise.all([
         API.people.get(id), API.people.info(id), API.marks.ofStudent(id), API.academic.listSubjects(), API.academic.listSections(), API.academic.listAssignments(),
-        API.year.studentHistory(id), c.year ? API.attendance.ofStudent(id, c.year.start_date, c.year.end_date) : [], API.feedback.ofStudent(id), API.directory.teachersMap()]);
-      return { student, info, marks, subjects, sections, assignments, history, attendance, feedback, teachers };
+        API.year.studentHistory(id), c.year ? API.attendance.ofStudent(id, c.year.start_date, c.year.end_date) : [], API.feedback.ofStudent(id), API.directory.teachersMap(), API.marks.retakesOf(id)]);
+      return { student, info, marks, subjects, sections, assignments, history, attendance, feedback, teachers, retakes };
     }, [id], "student_file");
     if (data.error) return h(ErrorBox, { error: err(data.error), onRetry: data.reload });
     if (!data.data || !ctx.data) return h(Spinner, { rows: 6 });
-    const { student, info, marks, subjects, sections, assignments, history, attendance, feedback, teachers } = data.data;
+    const { student, info, marks, subjects, sections, assignments, history, attendance, feedback, teachers, retakes } = data.data;
     if (!student) return h(Card, null, h(Empty, { icon: "user" }, "هذا الطالب غير موجود."));
     const pass = API.school.current.pass_percent, sum = D.stats.attendanceSummary(attendance), secs = byId(sections), subs = byId(subjects);
     const print = (yearRow, en, r, periodName, isYear) => printDoc(window.SchoolReports.certificates({ school: API.school.current, yearName: yearRow.name, periodName, isYear, list: [{
@@ -262,7 +267,7 @@
       tab === "marks" ? E.div({ className: "stack" }, ...history.map((en) => {
         const y = ctx.data.years.find((x) => x.id === en.year_id), sec = secs[en.section_id];
         if (!y || !sec) return null;
-        const cur = y.is_current, res = studentResults(ctx.data, y.id, sec.grade.stage, marks, subjects, cur ? assignments.filter((a) => a.section_id === student.section_id).map((a) => a.subject_id) : [], pass);
+        const cur = y.is_current, res = studentResults(ctx.data, y.id, sec, marks, subjects, cur ? assignments.filter((a) => a.section_id === student.section_id).map((a) => a.subject_id) : [], pass, retakes);
         return E.div({ key: y.id, className: "stack" }, E.h2({ className: "section-title" }, `${y.name} — ${label(sec)}`),
           ...res.terms.filter((t) => t.result.rows.some((r) => r.started)).map(({ term, result }) => E.div({ key: term.id, className: "stack", style: { gap: 8 } },
             E.div({ className: "row row-between" }, E.div({ className: "row" }, E.b(term.name), h(Pill, { kind: D.results.statusKind(result) }, D.results.statusLabel(result)), result.percent !== null ? E.span(result.percent + "%") : null, cur && !term.published ? E.span({ className: "muted small-text" }, "لم تُعتمد للطلاب") : null),

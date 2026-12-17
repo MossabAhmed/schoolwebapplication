@@ -96,7 +96,7 @@
   function TeacherAttendance({ params }) {
     const sched = useMySchedules();
     const [date, setDate] = useState(D.dates.todayISO());
-    const [scheduleId, setScheduleId] = useState((params && params.scheduleId) || null);
+    const [scheduleId, setScheduleId] = useState(params && params.scheduleId ? Number(params.scheduleId) : null);
     const dayKey = D.dates.dayKeyOfISO(date);
     const slots = useMemo(() => D.schedule.forDay(sched.data, dayKey), [sched.data, dayKey]);
     const schedule = slots.find((s) => s.id === scheduleId) || (slots.length === 1 ? slots[0] : null);

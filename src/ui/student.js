@@ -17,10 +17,10 @@
   const useAttendance = (profile) => useAsync(async () => { const c = await API.year.context(); return c.year ? API.attendance.ofStudent(profile.id, c.year.start_date, c.year.end_date) : []; }, [profile.id], "student_attendance");
   /** نتائج الفصول المعتمدة فقط (قاعدة البيانات لا تُرجع غيرها)، للسنة الحالية. */
   const useResults = (profile) => useAsync(async () => {
-    const [ctx, marks, subjects, assignments, sections] = await Promise.all([API.year.context(), API.marks.ofStudent(profile.id), API.academic.listSubjects(), API.academic.listAssignments(), API.academic.listSections()]);
+    const [ctx, marks, subjects, assignments, sections, retakes] = await Promise.all([API.year.context(), API.marks.ofStudent(profile.id), API.academic.listSubjects(), API.academic.listAssignments(), API.academic.listSections(), API.marks.retakesOf(profile.id)]);
     const section = sections.find((s) => s.id === profile.section_id);
     if (!ctx.year || !section) return { ctx, section, terms: [], pending: [] };
-    const r = window.SchoolSheets.studentResults(ctx, ctx.year.id, section.grade.stage, marks, subjects, assignments.map((a) => a.subject_id), API.school.current.pass_percent);
+    const r = window.SchoolSheets.studentResults(ctx, ctx.year.id, section, marks, subjects, assignments.map((a) => a.subject_id), API.school.current.pass_percent, retakes);
     const shown = r.terms.filter((t) => t.term.published);
     return { ctx, section, terms: shown, pending: r.terms.filter((t) => !t.term.published).map((t) => t.term.name), year: shown.length === r.terms.length && r.year.complete ? r.year : null };
   }, [profile.id, profile.section_id], "student_results");
@@ -77,7 +77,7 @@
     const { ResultTable } = window.SchoolSheets;
     if (!data.data) return data.error ? h(ErrorBox, { error: err(data.error), onRetry: data.reload }) : h(Spinner, { rows: 5 });
     const { ctx, section, terms, pending, year } = data.data;
-    const print = (result, periodName, isYear) => window.SchoolCommon.printDoc(window.SchoolReports.certificates({ school: API.school.current, yearName: ctx.year.name, periodName, isYear, list: [{ student: { name: fullName(profile), username: profile.username }, sectionName: D.schedule.sectionLabel(section), result }] }));
+    const print = (result, periodName, isYear) => window.SchoolCommon.printDoc(window.SchoolReports.certificates({ unofficial: true, school: API.school.current, yearName: ctx.year.name, periodName, isYear, list: [{ student: { name: fullName(profile), username: profile.username }, sectionName: D.schedule.sectionLabel(section), result }] }));
     const block = (title, result, isYear) => E.div({ key: title, className: "stack", style: { gap: 8 } },
       E.div({ className: "row row-between" }, E.div({ className: "row" }, E.h2({ className: "section-title", style: { margin: 0 } }, title), h(Pill, { kind: D.results.statusKind(result) }, D.results.statusLabel(result)), result.percent === null ? null : E.b(result.percent + "%")), E.button({ className: "btn btn-sm", onClick: () => print(result, title, isYear) }, h(Icon, { name: "printer", size: 15 }), "طباعة")),
       h(ResultTable, { result, isYear }));

@@ -452,3 +452,18 @@ input[type="file"].input { padding: 7px 10px; }
   table.cards .note-input { min-width: 0; flex: 1; }
   table.cards .seg { width: 100%; } table.cards .seg button { flex: 1; padding: 9px 4px; }
 }
+
+/* مواعيد الحصص في الإعدادات، واسم المدرسة في شاشة الدخول على الهاتف، وصفحة الإرشادات */
+.period-row { margin-bottom: 8px; flex-wrap: nowrap; }
+.period-row .input { min-width: 0; flex: 1 1 0; }
+.login-brand { text-align: center; margin-bottom: 18px; }
+.login-brand .brand-mark { margin: 0 auto 10px; }
+.login-school { font-size: 20px; font-weight: 700; }
+.guide-item { border-bottom: 1px solid var(--divider); }
+.guide-item:last-child { border-bottom: 0; }
+.guide-item summary { cursor: pointer; padding: 12px 0; font-weight: 700; color: var(--text-strong); }
+.guide-item ol, .guide-item ul { margin: 0 0 10px; padding: 0 22px 0 0; list-style: revert; }
+.guide-item li { margin-bottom: 5px; }
+.guide-item p { margin-bottom: 10px; }
+.guide-item .btn { margin-bottom: 14px; }
+@media (max-width: 480px) { .period-row { gap: 6px; } .period-row .input { padding-inline: 6px; font-size: 14px; } .period-row .input::-webkit-calendar-picker-indicator { display: none; } }

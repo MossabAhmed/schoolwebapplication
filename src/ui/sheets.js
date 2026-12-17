@@ -66,7 +66,7 @@
 
   /** كشف درجات مادة لشعبة في فصل: عمود لكل عنصر تقييم. Enter ينقل إلى الطالب التالي. */
   function MarksSheet({ section, subject, term, isAdmin, onSaved }) {
-    const parts = API.stageAssessments(term, section.grade.stage);
+    const parts = API.stageAssessments(term, section.grade.stage, subject.id);
     const ids = parts.map((a) => a.id);
     const readOnly = term.locked && !isAdmin;
     const data = useAsync(async () => {
@@ -128,16 +128,19 @@
       readOnly ? null : E.div({ className: "sticky-save" }, E.button({ type: "button", className: "btn btn-primary", disabled: busy || !changed.length, onClick: save }, busy ? "جارٍ الحفظ..." : "حفظ الدرجات"), changed.length ? E.span({ className: "small-text", style: { color: "var(--warning)" } }, `${changed.length} تغيير غير محفوظ`) : E.span({ className: "muted small-text" }, "Enter ينقلك إلى الطالب التالي.")));
   }
 
+  /** مدخلات الدور الثاني لحساب نتيجة السنة. rows = صفوف retakes لطالب واحد في سنة واحدة. */
+  const secondOf = (rows) => ({ scores: new Map((rows || []).map((r) => [r.subject_id, r.score])), maxSubjects: API.school.current.retake_max_subjects, cap: API.school.current.retake_cap });
+
   /**
    * نتائج شعبة في سنة (الحالية أو سابقة): { subjects, list: [{ student, results: { [termId]: res, year: res }, ranks }] }.
-   * في السنوات السابقة يأتي الطلاب من القيد القديم والمواد من الدرجات المرصودة.
+   * مواد الشعبة = المسندة إليها الآن (السنة الحالية) + ما رُصد باسمها. درجات طالب منقول في مادة لا تُدرَّس هنا لا تدخل.
    */
   async function loadSectionResults(ctx, yearId, section, pass) {
     const current = ctx.year && ctx.year.id === yearId;
     const terms = ctx.allTerms.filter((t) => t.year_id === yearId).map((t) => ({ ...t, assessments: API.stageAssessments(t, section.grade.stage) }));
     const ids = terms.flatMap((t) => t.assessments.map((a) => a.id));
-    const [subjects, assignments, enrolled, live, archived] = await Promise.all([
-      API.academic.listSubjects(), API.academic.listAssignments(), API.year.enrollments(yearId), API.people.list("Student"), API.people.list("Student", true)]);
+    const [subjects, assignments, enrolled, live, archived, retakes] = await Promise.all([
+      API.academic.listSubjects(), API.academic.listAssignments(), API.year.enrollments(yearId), API.people.list("Student"), API.people.list("Student", true), API.marks.retakes(yearId)]);
     const inSec = new Set(enrolled.filter((e) => e.section_id === section.id).map((e) => e.student_id));
     const students = [...live, ...archived].filter((s) => inSec.has(s.id) && (!current || !s.archived_at));
     // شعب الصف كله: درجات الطالب قبل نقله من شعبة أخرى في السنة نفسها تبقى محسوبة له
@@ -145,14 +148,16 @@
     let marks = await API.marks.ofSection(sameGrade, ids);
     const mine = new Set(students.map((s) => s.id));
     marks = marks.filter((m) => mine.has(m.student_id));
-    const used = new Set(marks.map((m) => m.subject_id));
+    const used = new Set(marks.filter((m) => m.section_id === section.id).map((m) => m.subject_id));
     if (current) assignments.filter((a) => a.section_id === section.id).forEach((a) => used.add(a.subject_id));
     const subs = subjects.filter((s) => used.has(s.id));
     const by = {};
     marks.forEach((m) => (by[m.student_id] = by[m.student_id] || []).push(m));
+    const again = {};
+    retakes.forEach((r) => (again[r.student_id] = again[r.student_id] || []).push(r));
     const list = students.map((student) => {
       const idx = D.results.indexMarks(by[student.id]);
-      const results = { year: D.results.yearResult(idx, subs, terms, pass) };
+      const results = { year: D.results.yearResult(idx, subs, terms, pass, secondOf(again[student.id])) };
       terms.forEach((t) => (results[t.id] = D.results.termResult(idx, subs, t.assessments, pass)));
       return { student, results, ranks: {} };
     });
@@ -162,24 +167,30 @@
     });
     return { subjects: subs, terms, list, section };
   }
-  /** نتيجة طالب واحد لكل فصول سنة (لصفحته وملفه). */
-  function studentResults(ctx, yearId, stage, marks, subjects, assignedSubjectIds, pass) {
+  /** نتيجة طالب واحد لكل فصول سنة (لصفحته وملفه). section = شعبته في تلك السنة، retakes = درجاته في الدور الثاني. */
+  function studentResults(ctx, yearId, section, marks, subjects, assignedSubjectIds, pass, retakes) {
+    const stage = section.grade.stage;
     const terms = ctx.allTerms.filter((t) => t.year_id === yearId).map((t) => ({ ...t, assessments: API.stageAssessments(t, stage) }));
     const ids = new Set(terms.flatMap((t) => t.assessments.map((a) => a.id)));
     const mine = marks.filter((m) => ids.has(m.assessment_id));
-    const used = new Set([...mine.map((m) => m.subject_id), ...(assignedSubjectIds || [])]);
+    const used = new Set([...mine.filter((m) => m.section_id === section.id).map((m) => m.subject_id), ...(assignedSubjectIds || [])]);
     const subs = subjects.filter((s) => used.has(s.id)), idx = D.results.indexMarks(mine);
-    return { terms: terms.map((t) => ({ term: t, result: D.results.termResult(idx, subs, t.assessments, pass) })), year: D.results.yearResult(idx, subs, terms, pass), hasMarks: mine.length > 0 };
+    return { terms: terms.map((t) => ({ term: t, result: D.results.termResult(idx, subs, t.assessments, pass) })), year: D.results.yearResult(idx, subs, terms, pass, secondOf((retakes || []).filter((r) => r.year_id === yearId))), hasMarks: mine.length > 0 };
   }
 
   /** جدول نتيجة طالب على الشاشة. */
   const ResultTable = ({ result, isYear }) => {
     const items = result.rows.length ? result.rows[0].items : [];
+    // إن اختلفت الدرجة العظمى بين المواد تُكتب بجانب كل درجة بدل العنوان
+    const same = items.map((_, k) => result.rows.every((r) => r.items[k].max === items[k].max));
+    const headOf = (i, k) => (isYear ? i.term.name + " %" : i.assessment.name + (same[k] ? ` (${i.max})` : ""));
+    const second = isYear && result.rows.some((r) => r.retake !== undefined);
     const pct = (r) => (r.complete ? h(Pill, { kind: r.passed ? "complete" : "bad" }, r.percent + "%") : E.span({ className: "muted" }, "—"));
     return h(Card, { className: "card-flush" }, E.div({ className: "table-wrap" }, E.table({ className: "cards" },
-      E.thead(E.tr(E.th("المادة"), ...items.map((i, k) => E.th({ key: k }, isYear ? i.term.name + " %" : `${i.assessment.name} (${i.assessment.max_score})`)), E.th("المجموع"), E.th("النسبة"), E.th("التقدير"))),
+      E.thead(E.tr(E.th("المادة"), ...items.map((i, k) => E.th({ key: k }, headOf(i, k))), second ? E.th("الدور الثاني %") : null, E.th("المجموع"), E.th("النسبة"), E.th("التقدير"))),
       E.tbody(...result.rows.map((r) => E.tr({ key: r.subject.id }, E.td({ className: "cell-name lead" }, r.subject.name),
-        ...r.items.map((i, k) => E.td({ key: k, className: "num", "data-label": isYear ? i.term.name + " %" : `${i.assessment.name} (${i.assessment.max_score})` }, i.score === null ? "—" : i.score)),
+        ...r.items.map((i, k) => E.td({ key: k, className: "num", "data-label": headOf(i, k) }, i.score === null ? "—" : isYear || same[k] ? i.score : `${i.score} / ${i.max}`)),
+        second ? E.td({ className: "num", "data-label": "الدور الثاني %" }, r.retake === undefined ? "—" : r.retake) : null,
         E.td({ className: "num", "data-label": "المجموع" }, r.complete ? `${r.total} / ${r.max}` : "—"), E.td({ "data-label": "النسبة" }, pct(r)), E.td({ "data-label": "التقدير" }, r.complete ? (r.passed ? D.results.band(r.percent) : "لم يجتز") : "—")))))));
   };
 

@@ -1,7 +1,7 @@
 /* الدراسة: إسناد المواد، الجداول، متابعة الحضور، النتائج والشهادات، السنة الدراسية. المتغير العام: window.SchoolStudy */
 (function () {
   "use strict";
-  const { React, h, E, Icon, toast, Modal, Field, Spinner, ErrorBox, Empty, Card, PageHead, Pill, DeleteButton, Tabs, DataTable, useAsync, mayLeave } = window.SchoolUI;
+  const { React, h, E, Icon, toast, Modal, Field, Spinner, ErrorBox, Empty, Card, PageHead, Pill, DeleteButton, Tabs, DataTable, useAsync, useDirty, mayLeave } = window.SchoolUI;
   const { SectionSelect, ExportButton, periodList, periodTimes, useCtx, printDoc, byId } = window.SchoolCommon;
   const { AttendanceSheet, MarksSheet, loadSectionResults } = window.SchoolSheets;
   const { useState, useEffect, useMemo } = React;
@@ -163,8 +163,8 @@
   function ResultsPage({ go }) {
     const [tab, setTab] = useState("results");
     return E.div({ className: "stack" }, h(PageHead, { title: "الدرجات والنتائج", subtitle: "نتائج الشعب والشهادات، واكتمال الرصد، وسجل التعديلات." }),
-      h(Tabs, { items: [["results", "نتائج الشعب"], ["progress", "اكتمال الرصد"], ["audit", "سجل التعديلات"]], value: tab, onChange: setTab }),
-      tab === "results" ? h(SectionResults, { go }) : tab === "progress" ? h(ProgressView) : h(AuditView));
+      h(Tabs, { items: [["results", "نتائج الشعب"], ["progress", "اكتمال الرصد"], ["second", "الدور الثاني"], ["audit", "سجل التعديلات"]], value: tab, onChange: (k) => { if (mayLeave()) setTab(k); } }),
+      tab === "results" ? h(SectionResults, { go }) : tab === "progress" ? h(ProgressView) : tab === "second" ? h(SecondRound) : h(AuditView));
   }
   function SectionResults({ go }) {
     const ctx = useCtx(), sections = useSections();
@@ -203,11 +203,56 @@
             h(ExportButton, { filename: "results.csv", getRows: () => [["الطالب", "رقم القيد", ...d.subjects.map((s) => s.name), "المجموع", "النسبة", "الترتيب", "النتيجة"], ...rows.map((r) => [r.name, r.username, ...r.result.rows.map((x) => (x.complete ? x.total : "")), r.result.complete ? r.result.total : "", r.result.percent, r.rank, D.results.statusLabel(r.result)])] })),
           !isYear && isCurrent ? E.div({ className: "row" }, E.span({ className: "muted small-text" }, "رصد أو تصحيح درجات مادة:"), ...d.subjects.map((s) => E.button({ key: s.id, className: "chip", onClick: () => setEdit(s) }, h(Icon, { name: "edit", size: 13 }), s.name))) : null,
           h(Card, { className: "card-flush" }, E.div({ className: "table-wrap" }, E.table({ className: "cards result-table" },
-            E.thead(E.tr(E.th({ className: "lead" }, "الطالب"), ...d.subjects.map((s) => E.th({ key: s.id }, s.name)), E.th("المجموع"), E.th("النسبة"), E.th("الترتيب"), E.th("النتيجة"))),
+            E.thead(E.tr(E.th({ className: "lead" }, "الطالب"), ...d.subjects.map((s, k) => E.th({ key: s.id }, s.name, E.small({ style: { display: "block", fontWeight: 400 } }, "من " + rows[0].result.rows[k].max))), E.th("المجموع"), E.th("النسبة"), E.th("الترتيب"), E.th("النتيجة"))),
             E.tbody(...rows.map((r) => E.tr({ key: r.id }, E.td({ className: "cell-name lead" }, E.button({ className: "link-btn", onClick: () => go("student", { id: r.id }) }, r.name)),
               ...r.result.rows.map((x) => E.td({ key: x.subject.id, className: "num", "data-label": x.subject.name, style: x.complete && !x.passed ? { color: "var(--st-bad)", fontWeight: 700 } : null }, x.complete ? x.total : x.started ? "ناقص" : "—")),
               E.td({ className: "num", "data-label": "المجموع" }, r.result.complete ? E.b(`${r.result.total} / ${r.result.max}`) : "—"), E.td({ "data-label": "النسبة" }, r.result.percent === null ? "—" : r.result.percent + "%"), E.td({ "data-label": "الترتيب" }, r.rank || "—"), E.td({ "data-label": "النتيجة" }, h(Pill, { kind: D.results.statusKind(r.result) }, D.results.statusLabel(r.result)))))))))),
       edit && term ? h(Modal, { title: `${edit.name} — ${label(section)} — ${term.name}`, wide: true, onClose: () => mayLeave() && setEdit(null) }, h(MarksSheet, { section, subject: edit, term, isAdmin: true, onSaved: data.reload })) : null);
+  }
+  /** الدور الثاني: من لم يجتز مادة أو أكثر في نتيجة السنة الحالية المكتملة. الدرجة من 100 لكل مادة. */
+  function SecondRound() {
+    const ctx = useCtx(), sections = useSections();
+    const [sectionId, setSectionId] = useState(null);
+    const [vals, setVals] = useState({}), [busy, setBusy] = useState(false);
+    const s = API.school.current, year = ctx.data && ctx.data.year, section = (sections.data || []).find((x) => x.id === sectionId);
+    const data = useAsync(() => (year && section ? loadSectionResults(ctx.data, year.id, section, s.pass_percent) : Promise.resolve(null)), [sectionId, year && year.id], "second_round");
+    const d = data.data && data.data.section.id === sectionId ? data.data : null;
+    const rows = d ? d.list.filter((x) => x.results.year.eligible).flatMap((x) => x.results.year.rows.filter((r) => x.results.year.firstFailed.includes(r.subject.name)).map((r) => ({ id: x.student.id + "|" + r.subject.id, name: fullName(x.student), username: x.student.username, subject: r.subject, first: r.first === undefined ? r.percent : r.first, saved: r.retake }))) : [];
+    const over = d ? d.list.filter((x) => x.results.year.status === "failed" && !x.results.year.eligible).length : 0, wait = d ? d.list.filter((x) => !x.results.year.complete).length : 0;
+    const show = (r) => (vals[r.id] !== undefined ? vals[r.id] : r.saved === undefined ? "" : String(r.saved));
+    const changed = rows.filter((r) => vals[r.id] !== undefined && vals[r.id].trim() !== (r.saved === undefined ? "" : String(r.saved)));
+    useDirty(changed.length > 0);
+    if (!ctx.data || !sections.data) return ctx.error || sections.error ? h(ErrorBox, { error: err(ctx.error || sections.error), onRetry: () => { ctx.reload(); sections.reload(); } }) : h(Spinner);
+    if (!year) return h(Card, null, h(Empty, { icon: "school" }, "لا توجد سنة دراسية حالية."));
+    const save = async () => {
+      const out = [];
+      for (const r of changed) {
+        const p = D.stats.parseScore(vals[r.id], 100);
+        if (p.bad) return toast.error(`درجة غير صالحة: ${r.name} — ${r.subject.name}. المسموح من 0 إلى 100.`);
+        out.push({ student_id: r.id.split("|")[0], subject_id: r.subject.id, score: p.empty ? null : p.value });
+      }
+      setBusy(true);
+      try { await API.marks.saveRetakes(out); toast.success(`تم حفظ ${out.length} درجة.`); setVals({}); data.reload(); } catch (e) { toast.error(err(e)); }
+      setBusy(false);
+    };
+    const publish = async () => {
+      if (!year.retake_published && !window.confirm("ستظهر نتائج الدور الثاني للطلاب. هل تتابع؟")) return;
+      try { await API.year.updateYear(year.id, { retake_published: !year.retake_published }); toast.success(year.retake_published ? "أُخفيت نتائج الدور الثاني." : "ظهرت نتائج الدور الثاني للطلاب."); } catch (e) { toast.error(err(e)); }
+      ctx.reload();
+    };
+    const outcome = (r) => { const p = D.stats.parseScore(show(r), 100); return p.value === undefined ? "—" : h(Pill, { kind: p.value >= s.pass_percent ? "complete" : "bad" }, p.value >= s.pass_percent ? "ناجح" : "لم يجتز"); };
+    return E.div({ className: "stack" },
+      E.div({ className: "alert alert-info" }, `يظهر هنا من اكتملت نتيجة سنته ولم يجتز مادة أو أكثر${s.retake_max_subjects ? ` (حتى ${s.retake_max_subjects} مواد)` : ""}. ارصد درجته من 100. ${s.retake_cap ? `الناجح يأخذ نسبة النجاح ${s.pass_percent}% فقط.` : "الناجح يأخذ درجته كما هي."} تُغيَّر هذه القواعد من «الإعدادات».`),
+      E.div({ className: "toolbar" }, h(SectionSelect, { sections: sections.data, value: sectionId, onChange: (v) => { if (mayLeave()) { setVals({}); setSectionId(v); } } }),
+        h(Pill, { kind: year.retake_published ? "progress" : "unknown" }, year.retake_published ? "ظاهرة للطلاب" : "مخفية عن الطلاب"), E.button({ className: "btn btn-sm", onClick: publish }, year.retake_published ? "إخفاء نتائج الدور الثاني" : "إظهار نتائج الدور الثاني")),
+      !section ? h(Card, null, h(Empty, { icon: "award" }, "اختر شعبة.")) : data.error ? h(ErrorBox, { error: err(data.error), onRetry: data.reload }) : !d ? h(Spinner) : E.div({ className: "stack" },
+        wait || over ? E.div({ className: "row" }, wait ? h(Pill, { kind: "unknown" }, `نتيجة غير مكتملة: ${wait}`) : null, over ? h(Pill, { kind: "bad" }, `تجاوزوا الحد المسموح من المواد: ${over}`) : null) : null,
+        rows.length ? E.div({ className: "row" }, h(ExportButton, { filename: "second-round.csv", getRows: () => [["الطالب", "رقم القيد", "المادة", "نسبة السنة", "الدور الثاني"], ...rows.map((r) => [r.name, r.username, r.subject.name, r.first, r.saved === undefined ? "" : r.saved])] })) : null,
+        h(DataTable, { key: sectionId, step: 200, rows, icon: "award", empty: "لا يوجد طلاب للدور الثاني في هذه الشعبة.", cols: [
+          { label: "الطالب", cell: (r) => E.span({ className: "cell-name" }, r.name) }, { label: "المادة", cell: (r) => r.subject.name }, { label: "نسبة السنة", className: "num", cell: (r) => r.first + "%" },
+          { label: "الدور الثاني (من 100)", cell: (r) => E.input({ className: "input score-input num" + (D.stats.parseScore(show(r), 100).bad ? " bad" : ""), inputMode: "decimal", "aria-label": `الدور الثاني ${r.subject.name} ${r.name}`, value: show(r), onChange: (e) => { const v = D.auth.normalizeDigits(e.target.value); setVals((c) => ({ ...c, [r.id]: v })); } }) },
+          { label: "النتيجة", cell: outcome }] }),
+        rows.length ? E.div({ className: "sticky-save" }, E.button({ className: "btn btn-primary", disabled: busy || !changed.length, onClick: save }, busy ? "جارٍ الحفظ..." : "حفظ درجات الدور الثاني"), changed.length ? E.span({ className: "small-text", style: { color: "var(--warning)" } }, `${changed.length} تغيير غير محفوظ`) : null) : null));
   }
   function ProgressView() {
     const ctx = useCtx();
@@ -238,13 +283,13 @@
     const SIZE = 30;
     const data = useAsync(async () => {
       const [{ data: rows, count }, a, b, subjects, ctx, t, t2, ad] = await Promise.all([API.marks.audit(page, SIZE), API.people.list("Student"), API.people.list("Student", true), API.academic.listSubjects(), API.year.context(), API.people.list("Teacher"), API.people.list("Teacher", true), API.people.list("Admin")]);
-      return { rows, count, who: byId([...a, ...b, ...t, ...t2, ...ad]), subjects: byId(subjects), parts: byId(ctx.allTerms.flatMap((x) => x.assessments.map((y) => ({ ...y, term: x.name })))) };
+      return { rows, count, who: byId([...a, ...b, ...t, ...t2, ...ad]), subjects: byId(subjects), years: byId(ctx.years), parts: byId(ctx.allTerms.flatMap((x) => x.assessments.map((y) => ({ ...y, term: x.name })))) };
     }, [page], "marks_audit");
     if (!data.data) return data.error ? h(ErrorBox, { error: err(data.error), onRetry: data.reload }) : h(Spinner);
-    const { rows, count, who, subjects, parts } = data.data, pages = Math.max(1, Math.ceil(count / SIZE));
+    const { rows, count, who, subjects, parts, years } = data.data, pages = Math.max(1, Math.ceil(count / SIZE));
     const when = (iso) => { const d = new Date(iso); return `${D.dates.formatTimestamp(iso)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
     return E.div({ className: "stack" }, E.p({ className: "muted" }, "كل درجة أُضيفت أو عُدّلت أو حُذفت، ومن فعل ذلك ومتى. لا يمكن تعديل هذا السجل."),
-      h(DataTable, { rows, icon: "award", empty: "لا توجد تعديلات بعد.", cols: [{ label: "الطالب", cell: (r) => E.span({ className: "cell-name" }, fullName(who[r.student_id]) || "—") }, { label: "التقييم", cell: (r) => `${(subjects[r.subject_id] || {}).name || ""} — ${(parts[r.assessment_id] || {}).name || ""} (${(parts[r.assessment_id] || {}).term || ""})` },
+      h(DataTable, { rows, icon: "award", empty: "لا توجد تعديلات بعد.", cols: [{ label: "الطالب", cell: (r) => E.span({ className: "cell-name" }, fullName(who[r.student_id]) || "—") }, { label: "التقييم", cell: (r) => `${(subjects[r.subject_id] || {}).name || ""} — ` + (r.assessment_id ? `${(parts[r.assessment_id] || {}).name || ""} (${(parts[r.assessment_id] || {}).term || ""})` : `الدور الثاني (${(years[r.year_id] || {}).name || ""})`) },
         { label: "من", className: "num", cell: (r) => (r.old_score === null ? "—" : Number(r.old_score)) }, { label: "إلى", className: "num", cell: (r) => (r.new_score === null ? "حُذفت" : Number(r.new_score)) }, { label: "بواسطة", cell: (r) => fullName(who[r.changed_by]) || "—" }, { label: "الوقت", cell: (r) => when(r.changed_at) }] }),
       pages > 1 ? E.div({ className: "pager" }, E.button({ className: "btn btn-sm", disabled: page <= 1, onClick: () => setPage(page - 1) }, "السابق"), E.span({ className: "muted" }, `صفحة ${page} من ${pages}`), E.button({ className: "btn btn-sm", disabled: page >= pages, onClick: () => setPage(page + 1) }, "التالي")) : null);
   }
@@ -261,12 +306,16 @@
   function TermsView({ ctx }) {
     const save = async (fn, msg) => { try { await fn(); toast.success(msg); } catch (e) { toast.error(err(e)); } ctx.reload(); };
     const publish = (t) => { if (t.published || window.confirm(`ستظهر نتائج «${t.name}» لكل الطلاب. راجع «اكتمال الرصد» أولًا. هل تعتمدها؟`)) save(() => API.year.updateTerm(t.id, { published: !t.published, ...(t.published ? {} : { locked: true }) }), t.published ? "أُخفيت النتائج عن الطلاب." : "اعتُمدت النتائج وأُغلق الرصد."); };
-    const y = ctx.data.year;
+    const y = ctx.data.year, terms = ctx.data.terms, last = terms[terms.length - 1], ORD = ["الأول", "الثاني", "الثالث", "الرابع"];
+    const addTerm = () => { if (window.confirm(`سيُضاف فصل جديد إلى سنة ${y.name} بنفس توزيع درجات آخر فصل، وسيدخل في حساب نتيجة السنة لكل الطلاب. هل تتابع؟`)) save(() => API.year.addTerm("الفصل " + ORD[terms.length]), "أُضيف الفصل. راجع وزنه وتوزيع درجاته."); };
+    const dropTerm = async () => { try { await API.year.deleteTerm(last.id); toast.success("حُذف الفصل."); } catch (e) { toast.error(e.code === "23503" ? "لا يمكن حذف فصل رُصدت فيه درجات." : err(e)); } ctx.reload(); };
     return E.div({ className: "stack" },
-      E.div({ className: "grid grid-2" }, ...ctx.data.terms.map((t) => h(Card, { key: t.id }, E.h2({ className: "section-title" }, t.name),
+      E.div({ className: "grid grid-2" }, ...terms.map((t) => h(Card, { key: t.id }, E.h2({ className: "section-title" }, t.name),
         h(TermForm, { key: t.id + t.name + t.weight, term: t, onSave: (f) => save(() => API.year.updateTerm(t.id, f), "تم الحفظ.") }),
         E.div({ className: "row", style: { margin: "6px 0 12px" } }, h(Pill, { kind: t.locked ? "bad" : "complete" }, t.locked ? "الرصد مغلق" : "الرصد مفتوح"), h(Pill, { kind: t.published ? "progress" : "unknown" }, t.published ? "ظاهرة للطلاب" : "مخفية عن الطلاب")),
-        E.div({ className: "row" }, E.button({ className: "btn btn-sm", onClick: () => save(() => API.year.updateTerm(t.id, { locked: !t.locked }), t.locked ? "فُتح الرصد للمعلمين." : "أُغلق الرصد.") }, t.locked ? "فتح الرصد" : "إغلاق الرصد"), E.button({ className: "btn btn-sm" + (t.published ? "" : " btn-primary"), onClick: () => publish(t) }, t.published ? "إخفاء النتائج" : "اعتماد وإظهار للطلاب"))))),
+        E.div({ className: "row" }, E.button({ className: "btn btn-sm", onClick: () => save(() => API.year.updateTerm(t.id, { locked: !t.locked }), t.locked ? "فُتح الرصد للمعلمين." : "أُغلق الرصد.") }, t.locked ? "فتح الرصد" : "إغلاق الرصد"), E.button({ className: "btn btn-sm" + (t.published ? "" : " btn-primary"), onClick: () => publish(t) }, t.published ? "إخفاء النتائج" : "اعتماد وإظهار للطلاب"),
+          t === last && terms.length > 1 ? h(DeleteButton, { label: "حذف الفصل؟", title: "حذف آخر فصل", onConfirm: dropTerm }) : null)))),
+      y && terms.length < 4 ? E.button({ className: "btn", style: { alignSelf: "flex-start" }, onClick: addTerm }, h(Icon, { name: "plus", size: 16 }), "إضافة فصل") : null,
       y ? h(Card, null, E.h2({ className: "section-title" }, "تاريخ السنة"), h(YearDates, { key: y.id, year: y, onSave: (f) => save(() => API.year.updateYear(y.id, f), "تم الحفظ.") })) : null);
   }
   function TermForm({ term, onSave }) {
@@ -282,14 +331,29 @@
   }
   function PartsView({ ctx }) {
     const [stage, setStage] = useState("primary");
+    const [subjectId, setSubjectId] = useState("");
+    const subjects = useAsync(() => API.academic.listSubjects(), [], "academic_listSubjects");
+    const sub = (subjects.data || []).find((s) => s.id === Number(subjectId));
     const act = async (fn, msg) => { try { await fn(); toast.success(msg); } catch (e) { toast.error(e.code === "23503" ? "لا يمكن حذف عنصر رُصدت له درجات." : err(e)); } ctx.reload(); };
-    return E.div({ className: "stack" }, E.p({ className: "muted" }, "لكل مرحلة توزيعها. يُطبَّق على كل مواد المرحلة، والمجموع هو الدرجة العظمى للمادة في الفصل."), h(Tabs, { items: Object.entries(C.STAGES), value: stage, onChange: setStage }),
+    return E.div({ className: "stack" }, E.p({ className: "muted" }, "لكل مرحلة توزيعها العام، ويُطبَّق على كل موادها. إن كانت لمادة درجات مختلفة فاخترها من القائمة وعدّل درجاتها وحدها."),
+      E.div({ className: "toolbar" }, h(Tabs, { items: Object.entries(C.STAGES), value: stage, onChange: setStage }), sel(subjectId, setSubjectId, (subjects.data || []).map((s) => [s.id, s.name + (ctx.data.terms.some((t) => API.stageAssessments(t, stage).some((a) => a.max_by[s.id])) ? " (درجات خاصة)" : "")]), "التوزيع العام (كل المواد)", { "aria-label": "المادة" })),
       E.div({ className: "grid grid-2" }, ...ctx.data.terms.map((t) => {
         const parts = API.stageAssessments(t, stage);
+        if (sub) return h(Card, { key: t.id }, E.div({ className: "row row-between" }, E.h2({ className: "section-title" }, `${t.name} — ${sub.name}`), h(Pill, { kind: "progress" }, "المجموع: " + D.results.r2(parts.reduce((s, a) => s + D.results.maxFor(a, sub.id), 0)))),
+          parts.length ? null : h(Empty, { icon: "award" }, "أضف عناصر التقييم في التوزيع العام أولًا."),
+          ...parts.map((a) => h(SubjectMaxRow, { key: a.id + "|" + sub.id + "|" + (a.max_by[sub.id] || ""), part: a, own: a.max_by[sub.id], onSave: (v) => act(() => API.year.setSubjectMax(a.id, sub.id, v), v === null ? "عادت إلى الدرجة العامة." : "تم الحفظ.") })));
         return h(Card, { key: t.id }, E.div({ className: "row row-between" }, E.h2({ className: "section-title" }, t.name), h(Pill, { kind: "progress" }, "المجموع: " + D.results.r2(parts.reduce((s, a) => s + a.max_score, 0)))),
           ...parts.map((a) => h(PartRow, { key: a.id + a.name + a.max_score, part: a, onSave: (f) => act(() => API.year.updateAssessment(a.id, f), "تم الحفظ."), onDelete: () => act(() => API.year.deleteAssessment(a.id), "حُذف العنصر.") })),
           h(PartRow, { key: "new" + stage + parts.length, part: { name: "", max_score: "" }, isNew: true, onSave: (f) => act(() => API.year.addAssessment({ ...f, term_id: t.id, stage, sort: parts.length ? parts[parts.length - 1].sort + 1 : 1 }), "أُضيف العنصر.") }));
       })));
+  }
+  /** درجة عظمى لمادة واحدة في عنصر تقييم. own = الدرجة الخاصة إن وُجدت. */
+  function SubjectMaxRow({ part, own, onSave }) {
+    const now = own || part.max_score, [max, setMax] = useState(String(now));
+    const submit = (e) => { e.preventDefault(); const p = D.stats.parseScore(D.auth.normalizeDigits(max), 1000); if (!p.value) return toast.error("اكتب درجة أكبر من صفر."); onSave(p.value === part.max_score ? (own ? null : p.value) : p.value); };
+    return E.form({ onSubmit: submit, className: "row", style: { flexWrap: "nowrap", marginTop: 8 } }, E.span({ style: { flex: 1, minWidth: 0 } }, E.span({ className: "cell-name" }, part.name), E.small({ className: "muted", style: { display: "block" } }, own ? `درجة خاصة (العامة ${part.max_score})` : "الدرجة العامة")),
+      E.input({ className: "input num", style: { width: 76, flexShrink: 0 }, inputMode: "decimal", "aria-label": "الدرجة العظمى " + part.name, value: max, onChange: (e) => setMax(e.target.value) }),
+      Number(D.auth.normalizeDigits(max)) !== now ? E.button({ type: "submit", className: "btn btn-sm btn-primary" }, "حفظ") : own ? E.button({ type: "button", className: "btn btn-sm", onClick: () => onSave(null) }, "العامة") : null);
   }
   function PartRow({ part, isNew, onSave, onDelete }) {
     const [name, setName] = useState(part.name), [max, setMax] = useState(String(part.max_score));
@@ -306,7 +370,7 @@
       setBusy(true);
       try { await API.year.start(f.name, f.start, f.end); toast.success("بدأت السنة الجديدة. رحّل الطلاب الآن."); onDone(); } catch (e2) { toast.error(err(e2)); setBusy(false); }
     };
-    return h(Card, { style: { maxWidth: 560 } }, E.h2({ className: "section-title" }, "بدء سنة دراسية جديدة"), E.p({ className: "muted", style: { marginBottom: 12 } }, "تُنسخ الفصول وتوزيع الدرجات كما هي. تبقى الشعب والمواد والإسناد والجداول، وتبقى نتائج السنوات السابقة محفوظة."),
+    return h(Card, { style: { maxWidth: 560 } }, E.h2({ className: "section-title" }, "بدء سنة دراسية جديدة"), E.p({ className: "muted", style: { marginBottom: 12 } }, "أنهِ رصد الدور الثاني أولًا، فلا يمكن رصده بعد بدء السنة الجديدة. تُنسخ الفصول وتوزيع الدرجات كما هي. تبقى الشعب والمواد والإسناد والجداول، وتبقى نتائج السنوات السابقة محفوظة."),
       E.form({ onSubmit: submit }, h(Field, { label: "اسم السنة" }, E.input({ className: "input", value: f.name, maxLength: 20, onChange: (e) => setF({ ...f, name: e.target.value }) })), E.div({ className: "grid grid-2" }, h(Field, { label: "البداية" }, E.input({ className: "input", type: "date", value: f.start, onChange: (e) => setF({ ...f, start: e.target.value }) })), h(Field, { label: "النهاية" }, E.input({ className: "input", type: "date", value: f.end, onChange: (e) => setF({ ...f, end: e.target.value }) }))),
         E.button({ type: "submit", className: "btn btn-primary", disabled: busy || !f.name.trim() || !f.start || !f.end }, busy ? "جارٍ التنفيذ..." : "بدء السنة الجديدة")));
   }

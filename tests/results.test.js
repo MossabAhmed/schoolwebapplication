@@ -24,6 +24,22 @@ const terms = [{ id: 1, name: "ف1", weight: 40, assessments: A }, { id: 2, name
 const y = R.yearResult(mk([[1, 10, 40], [1, 11, 40], [1, 20, 20], [1, 21, 30]]), [subjects[0]], terms, 50);
 assert.equal(y.rows[0].total, 62); assert.equal(y.status, "passed");
 assert.equal(R.yearResult(mk([[1, 10, 40], [1, 11, 40]]), [subjects[0]], terms, 50).status, "incomplete");
+// درجة عظمى خاصة بمادة
+const A2 = [{ id: 10, name: "أعمال", max_score: 40, max_by: { 2: 80 } }, { id: 11, name: "امتحان", max_score: 60, max_by: { 2: 120 } }];
+t = R.termResult(mk([[1, 10, 20], [1, 11, 30], [2, 10, 80], [2, 11, 100]]), subjects, A2, 50);
+assert.deepEqual(t.rows.map((r) => [r.max, r.percent]), [[100, 50], [200, 90]]); assert.equal(t.max, 300); assert.equal(t.percent, 76.67);
+const y2 = R.yearResult(mk([[1, 10, 20], [1, 11, 30], [2, 10, 80], [2, 11, 100]]), subjects, [{ weight: 50, assessments: A2 }], 50);
+assert.deepEqual([y2.total, y2.max, y2.percent], [230, 300, 76.67], "المادة الأكبر درجةً أثقل في نسبة السنة");
+// الدور الثاني
+const M = mk([[1, 10, 10], [1, 11, 20], [2, 10, 40], [2, 11, 40]]), one = [{ weight: 50, assessments: A }];
+const sec = (score, more) => R.yearResult(M, subjects, one, 50, { scores: new Map([[1, score], [2, 0]]), ...more });
+let z = sec(70);
+assert.equal(z.status, "passed"); assert.equal(R.statusLabel(z), "ناجح (دور ثانٍ)"); assert.deepEqual([z.rows[0].first, z.rows[0].percent, z.rows[0].retake], [30, 70, 70]); assert.equal(z.rows[1].percent, 80, "المادة الناجحة لا يمسها الدور الثاني"); assert.equal(z.firstPercent, 55);
+assert.equal(sec(70, { cap: true }).rows[0].percent, 50); z = sec(20); assert.equal(z.status, "failed"); assert.equal(z.rows[0].percent, 30, "لا تنقص درجته");
+const two = mk([[1, 10, 1], [1, 11, 1], [2, 10, 1], [2, 11, 1]]);
+z = R.yearResult(two, subjects, one, 50, { scores: new Map([[1, 90], [2, 90]]), maxSubjects: 1 }); assert.equal(z.eligible, false); assert.equal(z.status, "failed");
+assert.equal(R.yearResult(mk([[1, 10, 1], [1, 11, 1]]), subjects, one, 50, { scores: new Map([[1, 90]]) }).status, "incomplete");
+assert.equal(R.ranks([{ id: "a", result: sec(100) }, { id: "b", result: { percent: 60 } }]).get("b"), 1, "الترتيب على الدور الأول");
 // كسور عشرية
 assert.equal(R.termResult(mk([[1, 10, 0.1], [1, 11, 0.2]]), [subjects[0]], A, 50).rows[0].total, 0.3);
 // الترتيب مع التعادل، وغير المكتمل بلا ترتيب
@@ -45,6 +61,11 @@ assert.equal(out.rows[2].errors.length, 3, "مستخدم + شعبة غير مو�
 assert.equal(out.rows[3].line, 6, "رقم الصف كما في Excel");
 assert.ok(I.parseStudents([["x"]], sections, []).fatal); assert.ok(run([]).fatal);
 assert.equal(I.parseDate(43174), "2018-03-15", "رقم تسلسلي من Excel"); assert.equal(I.parseDate("٢٠١٨-٠٣-١٥"), "2018-03-15");
+
+// نسخة الطالب غير رسمية وبلا توقيعات
+{ const base = { school: { name: "م", show_rank: true }, yearName: "س", periodName: "ف", list: [{ student: { name: "س", username: "1" }, sectionName: "أ", result: z }], isYear: true };
+  const copy = P.certificates({ ...base, unofficial: true }), real = P.certificates(base);
+  assert.ok(copy.includes("نسخة غير رسمية للاطلاع") && !copy.includes('class="signs"')); assert.ok(!real.includes("للاطلاع فقط") && real.includes('class="signs"')); }
 
 // المطبوعات: النص يُهرَّب، ولا تظهر undefined
 const school = { name: "<b>مدرسة</b>", logo: "", phone: "", address: "", principal: "", show_rank: true };

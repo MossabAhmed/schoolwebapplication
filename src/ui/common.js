@@ -73,7 +73,7 @@
         E.span({ className: "orb orb-1" }), E.span({ className: "orb orb-2" }), E.span({ className: "orb orb-3" })),
       E.main({ className: "login-form-side" },
         E.div({ className: "card auth-card dash-anim" },
-          E.div({ className: "auth-logo mobile-only" }, h(Icon, { name: "school", size: 26 })),
+          E.div({ className: "login-brand mobile-only" }, h(BrandMark, { big: true }), E.div({ className: "display login-school" }, schoolName())),
           E.h2({ className: "display", style: { fontSize: 24, fontWeight: 700 } }, "أهلًا بعودتك"),
           E.p({ className: "muted", style: { margin: "4px 0 20px" } }, "سجّل الدخول للوصول إلى لوحتك"),
           E.form({ onSubmit: submit },

@@ -8,6 +8,9 @@
     X-Content-Type-Options = "nosniff"
     X-Frame-Options = "DENY"
     Referrer-Policy = "strict-origin-when-cross-origin"
+    # المسموح به: ملفات الموقع نفسه، وقاعدة بيانات Supabase، ومكتبة Excel عند الاستيراد فقط.
+    # إن غيّرت مشروع Supabase في src/config.js فغيّر رابطه هنا أيضًا وإلا توقف الدخول.
+    Content-Security-Policy = "default-src 'self'; script-src 'self' https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://mqmvabfppgugzjagrpqe.supabase.co wss://mqmvabfppgugzjagrpqe.supabase.co; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 
 # ملفات المشروع التي ليست جزءًا من الموقع: لا تُعرض للعامة بعد النشر.
 [[redirects]]
